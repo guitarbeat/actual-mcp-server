@@ -92,6 +92,7 @@ import { parseEditorAutomations, parseJsonColumn, shapeCategoryAutomations, temp
 import observability from '../observability.js';
 import { retry, isRetryableError, isRateLimitError } from './retry.js';
 import { withOpTimeout, runAbandonable, assertOperationLive } from './opTimeout.js';
+import { noteBudgetPulled, refreshIfStale } from './read-refresh.js';
 import { markInitFailure } from './init-failure.js';
 import { MAX_BUDGET_AMOUNT_CENTS } from './budget-limits.js';
 import { incomeSetAmountRefusal, incomeTransferRefusal, isTrackingBudgetMonth } from './actual-adapter/budget-income.js';
@@ -573,6 +574,19 @@ async function ensureLoadedBudgetMatchesSession(): Promise<void> {
   await loadBudgetOnItsServer(wanted);
 }
 
+/** Pull changes made elsewhere before a read. MUST be called inside the api lock. */
+async function refreshBeforeRead(): Promise<void> {
+  const syncId = getLoadedBudgetSyncId();
+  if (!syncId) return;
+  await refreshIfStale(
+    syncId,
+    () => withOpTimeout(() => (api as unknown as { sync: () => Promise<unknown> }).sync(), 'sync'),
+    (error) => logger.warn('[ADAPTER] could not refresh the budget before a read; answering from the local copy', {
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+}
+
 function loginOf(budget: BudgetConfig): { serverUrl: string; password: string } {
   return { serverUrl: budget.serverUrl, password: budget.password || '' };
 }
@@ -612,6 +626,7 @@ async function loadBudgetOnItsServer(budget: BudgetConfig): Promise<void> {
       await withAuthRetry(() => initApiLoggedIn(config.MCP_BRIDGE_DATA_DIR, login, 'init'));
     }
     await loadBudgetTracked(budget.syncId, budget.encryptionPassword);
+    noteBudgetPulled(budget.syncId);
   } finally {
     // #799: a budget load changes what every listing means; a drain can span budgets. In a
     // finally so a failed or abandoned load (loaded budget unknown) drops the cache too.
@@ -986,6 +1001,7 @@ export async function withActualApi<T>(rawOperation: () => Promise<T>): Promise<
         // #390: verify the singleton holds THIS session's budget before the operation runs.
         // Inside the lock, so no other session can change it in between.
         await ensureLoadedBudgetMatchesSession();
+        await refreshBeforeRead();
         return await runOperation();
       } catch (err) {
         // Only drop the pool connection on errors that suggest the api
@@ -1015,6 +1031,7 @@ export async function withActualApi<T>(rawOperation: () => Promise<T>): Promise<
     let forceFullShutdown = false;
     try {
       await initActualApiForOperation();
+      await refreshBeforeRead();
       return await runOperation();
     } catch (err) {
       // #419: the stdio keep-alive branch leaves the singleton live; on an
@@ -1248,6 +1265,7 @@ async function initActualApiForOperation(): Promise<void> {
     // op, and a stall here was the production hang. On timeout it rejects and
     // the mutex releases.
     await loadBudgetTracked(budget.syncId, budget.encryptionPassword);
+    noteBudgetPulled(budget.syncId);
 
     setApiInitialized(true);
     logger.debug('[ADAPTER] Actual API initialized for operation');
