@@ -34,7 +34,8 @@ for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE
 //   Total raised for #640 (the 10 lowest TDQS descriptions rewritten) from 116,100: the
 //   rewrites added 2,997 bytes net (the ticket caps them at 3,000), so the list is 118,125
 //   bytes, plus about 2%. The heaviest entry is unchanged, so the per-tool ceiling is too.
-const TOTAL_CEILING = 120500;
+//   Raised for account_group_id in actual_accounts_update (+290 bytes: 120,457 -> 120,747).
+const TOTAL_CEILING = 121000;
 const PER_TOOL_CEILING = 3900;
 // The ceiling for the compact tools COMBINED (what the `compact` surface lists; the design
 // record plans 15). The per-tool ceiling above applies to each compact entry unchanged. The

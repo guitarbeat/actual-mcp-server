@@ -62,6 +62,10 @@ await check('create account_group routes to the group tool with sort_order', () 
   expectCall({ action: 'create', entity: 'account_group', name: 'Savings', sort_order: 2 }, 'actual_account_groups_create', { name: 'Savings', sort_order: 2 }));
 await check('update account wraps everything but id under fields and drops entity', () =>
   expectCall({ action: 'update', entity: 'account', id: U1, name: 'N', offbudget: true }, 'actual_accounts_update', { id: U1, fields: { name: 'N', offbudget: true } }));
+await check('update account supports account_group_id UUID and null to ungroup', async () => {
+  await expectCall({ action: 'update', entity: 'account', id: U1, account_group_id: U2 }, 'actual_accounts_update', { id: U1, fields: { account_group_id: U2 } });
+  await expectCall({ action: 'update', entity: 'account', id: U1, account_group_id: null }, 'actual_accounts_update', { id: U1, fields: { account_group_id: null } });
+});
 await check('update account_group is flat', () =>
   expectCall({ action: 'update', entity: 'account_group', id: U1, name: 'G', sort_order: 1 }, 'actual_account_groups_update', { id: U1, name: 'G', sort_order: 1 }));
 await check('close with entity omitted renames the transfer keys', () =>
