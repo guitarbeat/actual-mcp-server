@@ -29,7 +29,7 @@
 // process under NODE_V8_COVERAGE), which is the signal to revisit #720.
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -133,7 +133,9 @@ export function changedSrcLines(diffText) {
  * Map<repoRelativeSource, { executable: Set<line>, executed: Set<line> }>.
  */
 export function readCoverage(dir, root) {
-  const rootUrl = pathToFileURL(path.resolve(root) + path.sep).href;
+  const resolvedRoot = path.resolve(root);
+  const canonicalRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
+  const rootUrl = pathToFileURL(canonicalRoot + path.sep).href;
   const generatedPrefix = rootUrl + 'dist/src/';
   const merged = new Map(); // generated url -> { hits: boolean[], data }
   let files = 0;
