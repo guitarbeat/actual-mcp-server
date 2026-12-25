@@ -1,0 +1,44 @@
+name: Check Upstream Releases
+
+on:
+  schedule:
+    - cron: '0 14 * * 1' # Mondays 14:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    if: github.repository == 'guitarbeat/actual-mcp-server'
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@v4
+
+      - name: Compare VERSION against agigante80/actual-mcp-server latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT="$(tr -d '[:space:]' < VERSION)"
+          LATEST="$(curl -fsSL https://api.github.com/repos/agigante80/actual-mcp-server/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+          echo "Fork VERSION: $CURRENT | Upstream latest: $LATEST"
+          if [ -z "$LATEST" ] || [ "$LATEST" = "null" ]; then
+            echo "Could not determine upstream version."
+            exit 0
+          fi
+          if [ "$CURRENT" = "$LATEST" ]; then
+            echo "Already up to date with upstream v$LATEST."
+            exit 0
+          fi
+          TITLE="Upstream update available: v${LATEST}"
+          EXISTING="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            echo "Tracking issue #$EXISTING already exists for v$LATEST."
+            exit 0
+          fi
+          gh issue create \
+            --title "$TITLE" \
+            --body "A newer release of \`agigante80/actual-mcp-server\` is available: **v${LATEST}** (fork is at **v${CURRENT}**).\n\nRelease notes: https://github.com/agigante80/actual-mcp-server/releases/tag/v${LATEST}"

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { CommonSchemas, TX_UPDATE_NEEDS_A_FIELD, hasFieldToChange } from '../lib/schemas/common.js';
+import { CommonSchemas, TX_UPDATE_NEEDS_A_FIELD, hasFieldToChange, txExpectedSchema } from '../lib/schemas/common.js';
 
 const InputSchema = z.object({
   // #380: REQUIRED, and typed. It was `.optional()` with the describe "optional for smoke
@@ -44,6 +44,7 @@ const InputSchema = z.object({
     .describe('Fields to update'),
   // #874: opt-in to upstream's behaviour (a new counterpart row) when the other account may already hold it.
   create_counterpart: z.boolean().optional().describe('true: add the transfer row anyway'),
+  expected: txExpectedSchema,
 });
 
 
@@ -60,7 +61,7 @@ const tool: ToolDefinition = {
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
     const input = InputSchema.parse(args || {});
-    const split = (await adapter.updateTransaction(input.id, input.fields, { createCounterpart: input.create_counterpart }))?.split;
+    const split = (await adapter.updateTransaction(input.id, input.fields, { createCounterpart: input.create_counterpart, expected: input.expected }))?.split;
     // #489: name the children only when a split was CREATED, so the common edit keeps its shape.
     return split ? { success: true, split } : { success: true };
   },
