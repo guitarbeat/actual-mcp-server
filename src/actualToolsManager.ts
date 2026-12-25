@@ -4,14 +4,14 @@ import { z } from 'zod';
 
 import { checkToolOutput, type CheckedToolResult, type ToolDefinitionWithOutput } from './lib/tool-output.js';
 import { formatZodError } from './lib/zod-error-format.js';
-import { errorLogFields } from './lib/errors.js';
+import { errorLogFields, UnknownToolError } from './lib/errors.js';
 import config from './config.js';
 import { createModuleLogger } from './lib/loggerFactory.js';
-import { operationUnavailableError, readOnlyError, resolvePublishedToolNames, unavailableError, type PublishedPolicy, type ToolsetSettings } from './lib/toolsets.js';
+import { isOperationPublished, operationUnavailableError, readOnlyError, resolvePublishedToolNames, unavailableError, type PublishedPolicy, type ToolsetSettings } from './lib/toolsets.js';
 import { COMPACT_TOOLS } from './compact/registry.js';
 import { buildCompactTool, compactLegacyNames, legacyPhrases } from './compact/dispatch.js';
 import type { CompactOperations, CompactToolSpec } from './compact/types.js';
-import { TOOL_ALIAS_REMOVAL_AFTER, resolveToolAlias } from './lib/tool-aliases.js';
+import { COMPACT_ALIAS_DETAILS, TOOL_ALIAS_REMOVAL_AFTER, resolveToolAlias } from './lib/tool-aliases.js';
 
 const toolsetLog = createModuleLogger('TOOLSETS');
 const outputLog = createModuleLogger('TOOL_OUTPUT');
@@ -99,11 +99,26 @@ const IMPLEMENTED_TOOLS = [
   'actual_entities_search',
   'actual_server_get_version',
   'actual_tags_list',
+  'actual_dashboard_pages_list',
+  'actual_dashboard_widgets_list',
+  'actual_dashboard_pages_create',
+  'actual_dashboard_pages_rename',
+  'actual_dashboard_pages_delete',
+  'actual_dashboard_pages_reset',
+  'actual_dashboard_widgets_add',
+  'actual_dashboard_widgets_update',
+  'actual_dashboard_widgets_remove',
+  'actual_dashboard_widgets_copy',
+  'actual_dashboard_layout_update',
   'actual_tags_create',
   'actual_tags_update',
   'actual_tags_delete',
   'actual_notes_get',
   'actual_notes_update',
+  'actual_categories_get_automations',
+  'actual_budgets_apply_templates',
+  'actual_budgets_run_cleanup',
+  'actual_categories_set_automations',
   'actual_budgets_export',
   'actual_budgets_import',
   'actual_preferences_get',
@@ -180,6 +195,7 @@ class ActualToolsManager implements CompactOperations {
     tools: config.MCP_TOOLS,
     readOnly: config.MCP_READ_ONLY,
     surface: config.MCP_TOOL_SURFACE,
+    experimental: config.MCP_EXPERIMENTAL,
   }, compactTools: readonly CompactToolSpec[] = COMPACT_TOOLS) {
     for (const name of this.compactNames) this.tools.delete(name);
     this.compactNames.clear();
@@ -214,8 +230,12 @@ class ActualToolsManager implements CompactOperations {
     );
     // One table for ALL compact tools (#670 4b): an error from one may name a sibling's tool.
     const phrases = legacyPhrases(compactTools);
+    // #770: each compact tool publishes only the actions its policy lets a call reach, and its text
+    // names only the compact tools this same tools/list carries.
+    const policy = this.policy;
+    const published = { isAvailable: (legacy: string) => isOperationPublished(policy, legacy), tools: new Set(policy.published) };
     for (const spec of compactTools) {
-      this.tools.set(spec.name, buildCompactTool(spec, this, phrases));
+      this.tools.set(spec.name, buildCompactTool(spec, this, phrases, published));
       this.compactNames.add(spec.name);
     }
     toolsetLog.info(
@@ -254,6 +274,11 @@ class ActualToolsManager implements CompactOperations {
   getToolPolicy(): { toolsets: string[]; tools: string[]; readOnly: boolean; surface: string } {
     const { toolsets, tools, readOnly, surface } = this.requirePolicy().settings;
     return { toolsets: [...toolsets], tools: [...tools], readOnly, surface };
+  }
+
+  /** The enabled MCP_EXPERIMENTAL feature names (empty by default), for server_info. */
+  getExperimentalFeatures(): string[] {
+    return [...this.requirePolicy().settings.experimental];
   }
 
   /**
@@ -302,7 +327,12 @@ class ActualToolsManager implements CompactOperations {
     const policy = this.requirePolicy();
     // Registration is checked BEFORE publication: an unregistered name stays "not found".
     const tool = this.getTool(name);
-    if (!tool) throw new Error(`Tool not found: ${name}`);
+    if (!tool) throw new UnknownToolError(name);
+    // #705: an alias of a compact tool carries arguments of its own (manage_tags is entity tag of
+    // manage_categories). Merged before the read-only and publication checks below, which then judge
+    // the resolved tool; the operations it reaches are still checked one by one by callOperation.
+    const details = name !== requestedName ? COMPACT_ALIAS_DETAILS.get(requestedName) : undefined;
+    if (details) args = this.mergeAliasArgs(requestedName, name, details.args, args, tool.inputSchema);
     // Hide AND refuse (#483): omitting a tool from tools/list is not access control.
     // Read-only first (#671): the same check callOperation makes, so the two ways into a
     // writer cannot disagree. For a published tool it never fires (the resolver hid it).
@@ -312,6 +342,31 @@ class ActualToolsManager implements CompactOperations {
       throw unavailable;
     }
     return this.execute(tool, name, args);
+  }
+
+  /**
+   * #705: the arguments of a call through a compact alias. An absent key is injected and the
+   * injected value is accepted. Another value the target's enum for that key names is refused here,
+   * naming both tools; a value outside the enum is left for the schema to refuse in its own words.
+   * Only a plain object is merged; anything else is passed on and refused by the schema as usual.
+   */
+  private mergeAliasArgs(alias: string, target: string, injected: Readonly<Record<string, unknown>>, args: unknown, schema: unknown): unknown {
+    if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) return args;
+    const given = { ...((args ?? {}) as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(injected)) {
+      const sent = given[key];
+      if (sent === undefined) {
+        given[key] = value;
+        continue;
+      }
+      if (sent === value || typeof sent !== 'string') continue;
+      const published = (z.toJSONSchema(schema as z.ZodType) as { properties?: Record<string, { enum?: unknown[] }> }).properties?.[key]?.enum ?? [];
+      if (published.includes(sent)) {
+        const error = new z.ZodError([{ code: 'custom', path: [key], message: `${alias} only takes ${key} ${String(value)}; call ${target} for ${sent}` }]);
+        throw new Error(formatZodError(error, schema));
+      }
+    }
+    return given;
   }
 
   /**
@@ -325,8 +380,8 @@ class ActualToolsManager implements CompactOperations {
   async callOperation(legacyName: string, args: unknown, via?: { tool: string; action: string }): Promise<unknown> {
     const policy = this.requirePolicy();
     const tool = this.tools.get(legacyName);
-    if (!tool || this.compactNames.has(legacyName)) throw new Error(`Tool not found: ${legacyName}`);
-    const unavailable = readOnlyError(policy, legacyName) ?? operationUnavailableError(policy, legacyName);
+    if (!tool || this.compactNames.has(legacyName)) throw new UnknownToolError(legacyName);
+    const unavailable = readOnlyError(policy, legacyName) ?? operationUnavailableError(policy, legacyName, via);
     if (unavailable) {
       toolsetLog.warn('Refused a compact operation on an unavailable tool', { tool: legacyName, setting: unavailable.setting, via: via?.tool, action: via?.action });
       throw unavailable;

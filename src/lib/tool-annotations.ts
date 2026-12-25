@@ -79,7 +79,10 @@ const READ_ONLY = new Set<string>([
   'actual_budgets_get_months',
   'actual_budgets_list_available',
   'actual_categories_get',
+  'actual_categories_get_automations',
   'actual_category_groups_get',
+  'actual_dashboard_pages_list',
+  'actual_dashboard_widgets_list',
   'actual_entities_search',
   'actual_get_context',
   'actual_get_id_by_name',
@@ -123,11 +126,21 @@ const DESTRUCTIVE = new Set<string>([
   'manage_accounts',
   'manage_categories',
   'manage_payees',
-  'manage_tags',
   'manage_rules',
   'manage_schedules',
-  // Compact tools (#678): manage_budget_files imports and exports (both destructive today); manage_budget_months only sets fields in place, so it is ADDITIVE.
+  // Compact tools (#678): manage_budget_files exports (overwrites a same-named file) and imports (#687: adds a server budget file no tool here removes, so irreversible; it replaces nothing); manage_budget_months was ADDITIVE until #841.
   'manage_budget_files',
+  // #841: its apply_templates and run_cleanup actions map to the two destructive legacy tools below, so the tool is destructive
+  // as a whole (the same rule as manage_transactions). The annotation is static: it stays true on a server that leaves the
+  // experimental feature off, which is the conservative direction for a hint. tool_annotations.test.js derives this rule
+  // from the compact routes, so a compact tool that gains a destructive target fails the build until it is listed here.
+  'manage_budget_months',
+  // #707: delete_page removes a page and its widgets and reset_page replaces them; neither can be undone.
+  'manage_dashboards',
+  'actual_dashboard_pages_delete',
+  'actual_dashboard_pages_reset',
+  // #708: remove_widget deletes a widget for good.
+  'actual_dashboard_widgets_remove',
   'actual_account_groups_delete',
   'actual_accounts_close',
   'actual_accounts_delete',
@@ -143,7 +156,13 @@ const DESTRUCTIVE = new Set<string>([
   // Under the policy above (a field overwrite is additive) that is the line, and it is a
   // judgement call rather than a derivation.
   'actual_bank_sync',
+  // #841: apply_templates REPLACES budgeted amounts (and can lower them); run_cleanup moves money between categories. Neither is idempotent.
+  'actual_budgets_apply_templates',
+  'actual_budgets_run_cleanup',
+  'actual_categories_set_automations',
   'actual_budgets_export',
+  // #687: the import replaces nothing, but it is irreversible from here (it adds a server budget
+  // file no tool removes), so the hint stays to make a client ask first.
   'actual_budgets_import',
   'actual_categories_delete',
   'actual_category_groups_delete',
@@ -185,6 +204,14 @@ const DESTRUCTIVE = new Set<string>([
  */
 const ADDITIVE = new Set<string>([
   'actual_account_groups_create',
+  // #707: create adds a page each call (not idempotent); rename changes one field.
+  'actual_dashboard_pages_create',
+  'actual_dashboard_pages_rename',
+  // #708: add and copy add a widget each call (not idempotent); update replaces meta and layout moves and resizes, in place.
+  'actual_dashboard_widgets_add',
+  'actual_dashboard_widgets_copy',
+  'actual_dashboard_widgets_update',
+  'actual_dashboard_layout_update',
   'actual_account_groups_update',
   'actual_accounts_create',
   'actual_accounts_reopen',
@@ -215,7 +242,6 @@ const ADDITIVE = new Set<string>([
   'actual_tags_create',
   'actual_tags_update',
   'actual_notes_update',
-  'manage_budget_months',
 ]);
 
 /**
@@ -269,9 +295,18 @@ const IDEMPOTENT = new Set<string>([
   'actual_budgets_set_carryover',
   'actual_budgets_switch',
   'actual_categories_delete',
+  // #842: saves the whole list, so a repeat stores the same value.
+  'actual_categories_set_automations',
   'actual_categories_update',
   'actual_category_groups_delete',
   'actual_category_groups_update',
+  // #707: a repeated rename leaves the same name; a repeated delete is refused and changes nothing.
+  'actual_dashboard_pages_delete',
+  'actual_dashboard_pages_rename',
+  // #708: the same meta or the same layout twice leaves the same widget; a repeated remove is refused and changes nothing.
+  'actual_dashboard_widgets_update',
+  'actual_dashboard_widgets_remove',
+  'actual_dashboard_layout_update',
   'actual_notes_update',
   'actual_payees_delete',
   'actual_payees_update',

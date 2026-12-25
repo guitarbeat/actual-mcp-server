@@ -16,12 +16,18 @@ console.log('Running schema validation (negative-path) tests');
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
-function expectParseError(tool, input, label) {
+// `messagePattern` (optional): the refusal must also say the right thing, so a rejection for an
+// unrelated reason cannot pass for the one under test.
+function expectParseError(tool, input, label, messagePattern) {
   try {
     tool.inputSchema.parse(input);
     console.error(`  FAIL (expected Zod error) [${label}]`);
     return false;
-  } catch (_e) {
+  } catch (e) {
+    if (messagePattern && !messagePattern.test(String(e?.message))) {
+      console.error(`  FAIL (rejected for the wrong reason) [${label}]: ${e?.message}`);
+      return false;
+    }
     console.log(`  ✓ correctly rejected [${label}]`);
     return true;
   }
@@ -383,6 +389,16 @@ async function expectCallError(tool, input, label) {
   if (!expectParseOk(accounts_create_tool,
     { name: 'Savings', balance: 10000 },
     'valid name + integer balance accepted')) fail();
+  // #767: offbudget is accepted AND kept (it used to be stripped silently, creating an on-budget account).
+  if (accounts_create_tool.inputSchema.parse({ name: 'Mortgage', offbudget: true }).offbudget !== true) {
+    console.log('  \u2717 accounts_create keeps offbudget: true in the parsed input (#767)');
+    fail();
+  } else {
+    console.log('  \u2713 accounts_create keeps offbudget: true in the parsed input (#767)');
+  }
+  if (!expectParseError(accounts_create_tool,
+    { name: 'Mortgage', offbudget: 'yes' },
+    'non-boolean offbudget rejected (#767)', /offbudget[\s\S]*boolean/i)) fail();
   // #380: `id` was REMOVED, not tightened, because upstream's api/account-create drops it
   // and mints its own UUID. Pinned so a future "add an optional id back" reintroduces the
   // success-lie (caller's id accepted, different id created) and this goes red first.
@@ -599,6 +615,32 @@ async function expectCallError(tool, input, label) {
       'valid id + fields accepted')) fail();
   }
 
+  // #746: transfer_id is not an update field. `transfer_id: null` on a transfer side wrote a second
+  // mirror row upstream (duplicated money, reported as success). The legacy `fields` object is
+  // strict, so the key is refused with the text a client sees, and so is any other unknown key
+  // (it used to be stripped silently, which would have turned the refusal into a no-op success).
+  console.log('\n[actual_transactions_update: #746 transfer_id and unknown keys refused]');
+  {
+    const { formatZodError } = await import('../../dist/src/lib/zod-error-format.js');
+    const txn_update_tool = await import('../../dist/src/tools/transactions_update.js').then(m => m.default);
+    const id = '50000000-0000-4000-8000-000000000001';
+    const shown = (input) => {
+      try { txn_update_tool.inputSchema.parse(input); return null; } catch (e) { return formatZodError(e, txn_update_tool.inputSchema); }
+    };
+    for (const [label, input, key] of [
+      ['transfer_id null', { id, fields: { transfer_id: null } }, 'transfer_id'],
+      ['transfer_id string', { id, fields: { transfer_id: id, notes: 'x' } }, 'transfer_id'],
+      ['an unknown key', { id, fields: { bogus: 1, notes: 'x' } }, 'bogus'],
+    ]) {
+      const text = shown(input);
+      if (!text || !text.includes(`unexpected field(s): ${key}`)) { console.error(`  FAIL [#746 ${label}]: ${text}`); fail(); }
+      else console.log(`  ✓ [#746 ${label}] refused: ${text}`);
+    }
+    if (!expectParseOk(txn_update_tool,
+      { id, fields: { account: id, date: '2026-01-01', amount: 1, payee: null, payee_name: 'x', imported_payee: 'x', category: null, notes: 'x', imported_id: 'x', cleared: true, reconciled: false, subtransactions: [{ amount: 1 }] } },
+      '#746: the twelve remaining keys are still accepted (account, date and amount cannot be null since #814)')) fail();
+  }
+
   const uncategorized_tool = await import('../../dist/src/tools/transactions_uncategorized.js').then(m => m.default);
 
   // Case 7: invalid startDate format
@@ -688,6 +730,62 @@ async function expectCallError(tool, input, label) {
   if (!expectParseOk(tags_create_tool,
     { tag: 'groceries', color: '#33aa33', description: 'food' },
     'full input accepted')) fail();
+
+  // ── actual_dashboard_widgets_list (#706) ───────────────────────────────
+  console.log('\n[actual_dashboard_widgets_list -- schema validation]');
+  const dashboard_widgets_tool = await import('../../dist/src/tools/dashboard_widgets_list.js').then(m => m.default);
+  if (!expectParseOk(dashboard_widgets_tool, {}, 'no page_id accepted')) fail();
+  if (!expectParseOk(dashboard_widgets_tool, { page_id: '60000000-0000-4000-8000-000000000001' }, 'a UUID page_id accepted')) fail();
+  if (!expectParseError(dashboard_widgets_tool, { page_id: 'not-an-id' }, 'malformed page_id rejected', /Invalid dashboard page ID format \(expected UUID\)/)) fail();
+  if (!expectParseError(dashboard_widgets_tool, { page_id: '' }, 'empty page_id rejected', /Invalid dashboard page ID format/)) fail();
+
+  // ── dashboard page writers (#707) ──────────────────────────────────────
+  console.log('\n[dashboard pages -- schema validation]');
+  const dp_create = await import('../../dist/src/tools/dashboard_pages_create.js').then(m => m.default);
+  const dp_rename = await import('../../dist/src/tools/dashboard_pages_rename.js').then(m => m.default);
+  const dp_delete = await import('../../dist/src/tools/dashboard_pages_delete.js').then(m => m.default);
+  const dp_reset = await import('../../dist/src/tools/dashboard_pages_reset.js').then(m => m.default);
+  const DP_ID = '60000000-0000-4000-8000-000000000001';
+  if (!expectParseOk(dp_create, { name: 'Yearly' }, 'create: a name accepted')) fail();
+  if (!expectParseError(dp_create, {}, 'create: name required', /"name"[\s\S]*received undefined/)) fail();
+  if (!expectParseError(dp_create, { name: '' }, 'create: empty name rejected', /Name cannot be empty/)) fail();
+  if (!expectParseOk(dp_rename, { page_id: DP_ID, name: 'New' }, 'rename: page_id and name accepted')) fail();
+  if (!expectParseError(dp_rename, { page_id: DP_ID }, 'rename: name required', /"name"[\s\S]*received undefined/)) fail();
+  if (!expectParseError(dp_rename, { page_id: 'not-an-id', name: 'x' }, 'rename: malformed page_id rejected', /Invalid dashboard page ID format/)) fail();
+  if (!expectParseOk(dp_delete, { page_id: DP_ID }, 'delete: page_id accepted')) fail();
+  if (!expectParseError(dp_delete, {}, 'delete: page_id required', /"page_id"[\s\S]*received undefined/)) fail();
+  if (!expectParseOk(dp_reset, { page_id: DP_ID }, 'reset: page_id accepted')) fail();
+  if (!expectParseError(dp_reset, { page_id: 'x' }, 'reset: malformed page_id rejected', /Invalid dashboard page ID format/)) fail();
+
+  // ── dashboard widget and layout writers (#708) ─────────────────────────
+  console.log('\n[dashboard widgets and layout -- schema validation]');
+  const dw_add = await import('../../dist/src/tools/dashboard_widgets_add.js').then(m => m.default);
+  const dw_update = await import('../../dist/src/tools/dashboard_widgets_update.js').then(m => m.default);
+  const dw_remove = await import('../../dist/src/tools/dashboard_widgets_remove.js').then(m => m.default);
+  const dw_copy = await import('../../dist/src/tools/dashboard_widgets_copy.js').then(m => m.default);
+  const dl_update = await import('../../dist/src/tools/dashboard_layout_update.js').then(m => m.default);
+  const DW_ID = '60000000-0000-4000-8000-000000000002';
+  if (!expectParseOk(dw_add, { page_id: DP_ID, widget_type: 'net-worth-card' }, 'add: page_id and widget_type accepted')) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'bogus-card' }, 'add: unknown widget_type rejected', /Invalid option: expected one of/)) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'net-worth-card', widget_id: DW_ID }, 'add: a caller widget_id rejected', /Unrecognized key[\s\S]*widget_id/)) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'net-worth-card', x: 2 }, 'add: x without y rejected', /x and y/)) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'net-worth-card', x: 10 }, 'add: x without y and width omitted rejected', /x and y: give both, or neither/)) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'net-worth-card', x: 10, y: 0 }, 'add: x + default width over 12 rejected', /x \+ width must be at most 12/)) fail();
+  if (!expectParseError(dw_add, { page_id: DP_ID, widget_type: 'markdown-card', meta: {} }, 'add: markdown-card needs meta.content', /meta\.content is required for markdown-card/)) fail();
+  if (!expectParseOk(dw_update, { widget_id: DW_ID, meta: { a: 1 } }, 'update: widget_id and meta accepted')) fail();
+  if (!expectParseOk(dw_update, { widget_id: DW_ID, meta: null }, 'update: null meta accepted')) fail();
+  if (!expectParseError(dw_update, { widget_id: 'x', meta: {} }, 'update: malformed widget_id rejected', /Invalid dashboard widget ID format/)) fail();
+  if (!expectParseError(dw_update, { widget_id: DW_ID, meta: { a: 1 }, type: 'x' }, 'update: type cannot change', /Unrecognized key[\s\S]*type/)) fail();
+  if (!expectParseOk(dw_remove, { widget_id: DW_ID }, 'remove: widget_id accepted')) fail();
+  if (!expectParseError(dw_remove, {}, 'remove: widget_id required', /"widget_id"[\s\S]*received undefined/)) fail();
+  if (!expectParseOk(dw_copy, { widget_id: DW_ID, page_id: DP_ID }, 'copy: widget_id and page_id accepted')) fail();
+  if (!expectParseError(dw_copy, { widget_id: DW_ID }, 'copy: page_id required', /"page_id"[\s\S]*received undefined/)) fail();
+  const DL_ENTRY = { widget_id: DW_ID, x: 0, y: 0, width: 4, height: 2 };
+  if (!expectParseOk(dl_update, { page_id: DP_ID, layout: [DL_ENTRY] }, 'layout: one entry accepted')) fail();
+  if (!expectParseError(dl_update, { page_id: DP_ID, layout: [] }, 'layout: empty list rejected', /layout needs at least one entry/)) fail();
+  if (!expectParseError(dl_update, { page_id: DP_ID, layout: [DL_ENTRY, DL_ENTRY] }, 'layout: a repeated widget_id rejected', /listed twice/)) fail();
+  if (!expectParseError(dl_update, { page_id: DP_ID, layout: [{ widget_id: DW_ID, x: 0, y: 0, width: 4 }] }, 'layout: a missing height rejected', /"height"[\s\S]*received undefined/)) fail();
+  if (!expectParseError(dl_update, { page_id: DP_ID, layout: [{ ...DL_ENTRY, type: 'x' }] }, 'layout: an extra key rejected', /Unrecognized key[\s\S]*type/)) fail();
 
   // ── actual_tags_update ──────────────────────────────────────────────────
   console.log('\n[actual_tags_update -- schema validation]');

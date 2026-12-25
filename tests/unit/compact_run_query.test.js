@@ -79,8 +79,9 @@ await check('published schema: flat, strict, query required and described, no se
   assert.strictEqual(tool.outputSchema, undefined);
 });
 await check('description keeps the legacy grammar and names the siblings, no legacy name', () => {
-  for (const w of ['Read-only', 'Returns', 'SELECT', 'WHERE', 'OR, REGEXP, NOT IN', 'is_parent = false', 'dot notation', 'cents', "date >= '2025-01-01'", 'hint', 'category_groups',
+  for (const w of ['Returns', 'SELECT', 'WHERE', 'OR, REGEXP, NOT IN', 'is_parent = false', 'dot notation', 'cents', "date >= '2025-01-01'", 'hint', 'category_groups',
     'search_transactions', 'summarize_transactions', 'list_entities', 'list_budget_months']) assert.ok(spec.description.includes(w), w);
+  assert.ok(!spec.description.includes('Read-only'), 'the readOnlyHint annotation is not restated (#713)');
   assert.ok(!/actual_/.test(spec.description));
 });
 await check('annotations: read-only, closed world, target not write-capable', () => {
@@ -132,6 +133,12 @@ const VALIDATOR = [
   ['DELETE FROM transactions', /read-only/i],
   ['SELECT id FROM transactions UNION SELECT id FROM accounts', /compound|union/i],
   ['SELECT id FROM transactions -- x', /comment/i],
+  // #753: unsupported clauses are refused by name, the message says run_query, nothing runs.
+  ['SELECT id FROM transactions LIMIT 2 OFFSET 2', /OFFSET is not supported/],
+  ['SELECT id FROM transactions ORDER BY date, amount', /ORDER BY supports one plain column/],
+  ['SELECT id FROM transactions LIMIT abc', /LIMIT must be a non-negative integer/],
+  ['SELECT COUNT(*) FROM transactions', /aggregate functions/],
+  ['SELECT id FROM accounts;', /does not accept a trailing ";"/],
 ];
 for (const [query, re] of VALIDATOR) {
   await check(`real path: refused, names run_query, nothing runs, no query text logged: ${query.slice(0, 40)}`, async () => {
@@ -174,6 +181,17 @@ await check('real path: an upstream failure naming the legacy tool is rewritten 
   adapter.runQuery = async () => { throw new Error('boom from actual_query_run'); };
   const r = await capture(() => manager.callTool('run_query', { query: 'SELECT id FROM accounts' }));
   assert.ok(r.error && r.error.message.includes('boom from run_query') && !r.error.message.includes('actual_query_run'), r.error && r.error.message);
+});
+
+await check('#758: the Returns shape and the table list match the observed behaviour', async () => {
+  const d = spec.description;
+  assert.ok(d.includes('Returns { result: { data: rows, dependencies } }'), 'the real payload');
+  assert.ok(!d.includes('Returns { result: rows }'), 'the stale payload is gone');
+  for (const w of ['schedules', 'rules', 'notes', 'preferences', 'account_groups', 'transfer_acct', 'a bare table name returns only { id }']) assert.ok(d.includes(w), w);
+  assert.ok(!d.includes('accounts (id, name, type,'), 'accounts has no type column');
+  assert.ok(!d.includes('returns all its records'), 'no sentence contradicts the only { id } one');
+  const legacy = (await import('node:fs')).readFileSync('src/tools/query_run.ts', 'utf8');
+  assert.ok(!legacy.includes('returns all its records') && legacy.includes('returns only { id } per row'), 'the legacy text agrees');
 });
 
 console.log(`\n[compact-run-query] Results: ${passed} passed, ${failed} failed`);

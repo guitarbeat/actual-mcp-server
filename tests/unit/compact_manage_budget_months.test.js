@@ -55,6 +55,8 @@ const C1 = '123e4567-e89b-42d3-a456-426614174000';
 const C2 = '223e4567-e89b-42d3-a456-426614174001';
 const M = '2026-11';
 const ACTIONS = ['set_amount', 'set_amount_batch', 'set_carryover', 'hold', 'reset_hold', 'transfer', 'set_note'];
+// #841: the two experimental actions are in the schema but, being gated, absent from the feature-off description.
+const GATED_ACTIONS = ['apply_templates', 'run_cleanup'];
 const READ_ONLY_CASES = [
   ['actual_budgets_set_amount', { action: 'set_amount', month: M, category_id: C1, amount: 100 }],
   ['actual_budget_updates_batch', { action: 'set_amount_batch', operations: [{ month: M, categoryId: C1, amount: 1 }] }],
@@ -165,7 +167,7 @@ await check('published schema: flat, action required, no oneOf or anyOf, every p
   assert.strictEqual(js.type, 'object');
   assert.ok(!/oneOf|anyOf/.test(JSON.stringify(js)), 'no oneOf or anyOf at any depth');
   assert.deepStrictEqual(js.required, ['action']);
-  assert.deepStrictEqual(js.properties.action.enum, ACTIONS);
+  assert.deepStrictEqual(js.properties.action.enum, [...ACTIONS, ...GATED_ACTIONS]);
   for (const [k, v] of Object.entries(js.properties)) {
     if (k === 'action') continue;
     assert.ok(v.description, `${k} has no description`);
@@ -183,12 +185,26 @@ await check('description: purpose, Returns, every action named, no legacy name',
   assert.ok(!/actual_/.test(spec.description));
 });
 await check('annotations and title', () => {
-  assert.deepStrictEqual(annotationsFor('manage_budget_months'), { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  assert.deepStrictEqual(annotationsFor('manage_budget_months'), { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }); // #841: destructive since apply_templates and run_cleanup
   assert.strictEqual(titleFor('manage_budget_months'), 'Manage budget months');
 });
 await check('compactLegacyNames covers the targets, all write-capable', () => {
-  assert.deepStrictEqual([...compactLegacyNames(spec)].sort(), ['actual_budget_updates_batch', 'actual_budgets_hold_for_next_month', 'actual_budgets_reset_hold', 'actual_budgets_set_amount', 'actual_budgets_set_carryover', 'actual_budgets_transfer', 'actual_notes_update']);
+  assert.deepStrictEqual([...compactLegacyNames(spec)].sort(), ['actual_budget_updates_batch', 'actual_budgets_apply_templates', 'actual_budgets_hold_for_next_month', 'actual_budgets_reset_hold', 'actual_budgets_run_cleanup', 'actual_budgets_set_amount', 'actual_budgets_set_carryover', 'actual_budgets_transfer', 'actual_notes_update']);
   for (const n of compactLegacyNames(spec)) assert.ok(WRITE_CAPABLE.has(n), n);
+});
+await check('#759 NEGATIVE: set_amount, transfer and a batch item are bounded at 2251799813685247, hold is not', async () => {
+  const limit = 2251799813685247;
+  await refused({ action: 'set_amount', month: M, category_id: C1, amount: 9007199254740991 }, /2251799813685247/);
+  await refused({ action: 'set_amount', month: M, category_id: C1, amount: -limit - 1 }, /2251799813685247/);
+  await refused({ action: 'transfer', month: M, from_category_id: C1, to_category_id: C2, amount: limit + 1 }, /2251799813685247/);
+  await refused({ action: 'set_amount_batch', operations: [{ month: M, categoryId: C1, amount: limit + 1 }] }, /2251799813685247/);
+  await expectCall({ action: 'set_amount', month: M, category_id: C1, amount: limit }, 'actual_budgets_set_amount', { month: M, categoryId: C1, amount: limit });
+  await expectCall({ action: 'hold', month: M, amount: 9007199254740991 }, 'actual_budgets_hold_for_next_month', { month: M, amount: 9007199254740991 });
+});
+await check('#759 the description states the income rule and the limit (the size ceiling is asserted by tools_list_size_budget)', () => {
+  assert.match(spec.description, /income category is refused on an envelope budget/);
+  assert.match(spec.description, /expense categories only/);
+  assert.match(spec.description, /amount on an envelope budget, on an income category/);
 });
 await check('read-only: every action is refused with MCP_READ_ONLY and runs nothing', async () => {
   await manager.initialize({ toolsets: 'all', tools: '', readOnly: true, surface: 'compact' }, COMPACT_TOOLS);
@@ -205,6 +221,14 @@ await check('read-only: every action is refused with MCP_READ_ONLY and runs noth
       assert.strictEqual(ran, 0, input.action);
     } finally { legacy.call = original; }
   }
+});
+
+await check('#758: the set_amount result and the set_carryover flag semantics match the observed behaviour', () => {
+  const d = spec.description;
+  assert.ok(d.includes('Returns {} (set_amount)'), 'set_amount returns {}');
+  assert.ok(!d.includes('Returns { result } (set_amount)'), 'the stale set_amount result is gone');
+  assert.ok(d.includes('set_carryover: month, category_id, flag (true rolls an overspent balance into the next month, false resets it; envelope budget: a positive balance always rolls over; tracking budget: only with the flag), from that month on; expense categories only.'), 'flag semantics');
+  assert.ok(!/set_carryover: month, category_id, flag\. /.test(d), 'the bare set_carryover clause is gone');
 });
 
 console.log(`\n[compact-manage-budget-months] Results: ${passed} passed, ${failed} failed`);

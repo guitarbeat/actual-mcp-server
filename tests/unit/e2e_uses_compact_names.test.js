@@ -10,7 +10,7 @@
 // The legacy name set is IMPLEMENTED_TOOLS plus the keys of the deprecated alias map. A legacy
 // name is allowed in exactly these places:
 //   (i)   LEGACY_SMOKE names inside the `legacy smoke (MCP_TOOL_SURFACE=all)` describe block of
-//         tests/e2e/docker-all-tools.e2e.spec.ts (one read-only row per legacy family),
+//         tests/e2e/docker-all-tools.e2e.spec.ts (one read-only row per legacy family, plus the #710, #760 and #763 write rows),
 //   (ii)  the two session tools (they have no compact tool) in specs, manual modules and the
 //         session block of prompt-3-advanced.txt between its two markers,
 //   (iii) actual_accounts_list in compact-surface.e2e.spec.ts (the refusal row: a legacy call
@@ -42,18 +42,69 @@ const ALIAS_KEYS = (read('src/lib/tool-aliases.ts').match(/^\s*\['(actual_[A-Za-
   .map((l) => /'(actual_[A-Za-z0-9_]+)'/.exec(l)[1]);
 const LEGACY_NAMES = new Set([...IMPLEMENTED_TOOLS, ...ALIAS_KEYS]);
 
-/** One read-only row per legacy family, called in the legacy smoke describe block. */
+/** One read-only row per legacy family (plus the #710 write row the #762 actual_rules_update row and the #763 rows: actual_categories_create and actual_categories_update refuse an unknown group_id, and the create row lists groups with actual_category_groups_get), called in the legacy smoke describe block. */
 const LEGACY_SMOKE = [
   'actual_accounts_list',
   'actual_transactions_search_by_month',
+  'actual_transactions_search_by_amount', // #755: the legacy search carries hasMore
+  'actual_transactions_filter', // #756: the legacy off-budget accountId refusal
+  'actual_transactions_search_by_category', // #750: the legacy split-child search
+  'actual_transactions_search_by_payee', // #802: the legacy shared-name payee search
+  'actual_recurring_expenses_summary', // #907: the legacy off-budget exclusion and excludedOffBudget
+  'actual_transactions_aggregate', // #881: the legacy off-budget exclusion and excludedOffBudget
   'actual_categories_get',
+  'actual_categories_create', // #763: the legacy unknown-group refusal text
+  'actual_categories_update', // #763
+  'actual_category_groups_get', // #763: named in the legacy refusal text
+  'actual_category_groups_create', // #764: the legacy group is_income row
   'actual_payees_get',
+  'actual_get_id_by_name', // #801: the legacy name lookup refuses a shared name
+  'actual_payees_update', // #760: the legacy unknown-field refusal for transfer_acct
+  'actual_payees_create', // #765: the legacy create stores notes
+  'actual_payees_delete', // #765: its cleanup
+  'actual_transactions_update', // #743: the legacy payee_name resolution and the name-in-payee refusal
+  'actual_transactions_delete', // #748: the legacy split-child delete refusal
+  'actual_accounts_create', // #767: the legacy create accepts offbudget
+  'actual_transactions_create', // #747, #793: the legacy unknown-payee and transfer-payee refusals on create
+  'actual_accounts_delete', // #768: the legacy delete reports detachedTransfers
+  'actual_accounts_close', // #768: the legacy close refuses a pairing that cannot keep a category
+  'actual_budgets_set_carryover', // #771: the legacy income-category carryover refusal
+  'actual_accounts_update', // #816: the legacy update accepts account_group_id
+  'actual_account_groups_create', // #816: the group a legacy update assigns
+  'actual_account_groups_delete', // #816: its cleanup
+  'actual_transactions_update_batch', // #744: the legacy unknown-account refusal on a batch item
+  'actual_transactions_import', // #744: the legacy unknown-account refusal on import
+  'actual_categories_delete', // #759: the cleanup of the legacy income category row
+  'actual_budgets_set_amount', // #759: the legacy income and amount-limit refusals
+  'actual_budgets_transfer', // #759: the legacy income transfer refusal
   'actual_rules_get',
+  'actual_rules_create', // #710: the one write row, the legacy rule schema accepts an id list and a flag
+  'actual_rules_update', // #762: the legacy empty-list refusal on update
   'actual_schedules_get',
+  'actual_schedules_create', // #785: the legacy unknown-account refusal text
+  'actual_schedules_update', // #785: the legacy unknown-payee refusal text
+  'actual_schedules_delete', // #785: removes a schedule a refusal row found written
   'actual_budgets_get_months',
   'actual_budgets_list_available',
   'actual_tags_list',
+  'actual_dashboard_pages_list', // #706: the legacy read tools next to their compact rows
+  'actual_dashboard_widgets_list', // #706
+  'actual_dashboard_pages_create', // #707: the legacy page write tools next to their compact rows
+  'actual_dashboard_pages_rename', // #707
+  'actual_dashboard_pages_delete', // #707
+  'actual_dashboard_pages_reset', // #707
+  'actual_dashboard_widgets_add', // #708: the legacy widget and layout write tools next to their compact rows
+  'actual_dashboard_widgets_update', // #708
+  'actual_dashboard_widgets_remove', // #708
+  'actual_dashboard_widgets_copy', // #708
+  'actual_dashboard_layout_update', // #708
   'actual_notes_get',
+  'actual_categories_get_automations', // #840: the experimental read tool, published only with MCP_EXPERIMENTAL
+  'actual_budgets_apply_templates', // #841: experimental template writes, published only with MCP_EXPERIMENTAL
+  'actual_budgets_run_cleanup', // #841
+  'actual_categories_set_automations', // #842: the experimental automations save
+  'actual_notes_update', // #757: the legacy unknown-id refusal
+  'actual_payee_rules_get', // #818: the legacy unknown-payee refusal
   'actual_entities_search',
   'actual_transactions_summary_by_category',
   'actual_query_run',

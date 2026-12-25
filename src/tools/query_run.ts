@@ -11,7 +11,7 @@ const InputSchema = z.object({
 
 const tool: ToolDefinition = {
   name: 'actual_query_run',
-  description: `Run a read-only SQL query against the budget data. Prefer SQL; a bare table name (e.g. "transactions") returns all its records.
+  description: `Run a read-only SQL query against the budget data. Prefer SQL; a bare table name (e.g. "transactions") returns only { id } per row, so select the fields you need.
 
 Form: SELECT [fields] FROM [table] WHERE [conditions] ORDER BY [field] DESC LIMIT [n]
 Example: "SELECT id, date, amount, payee.name FROM transactions WHERE amount < 0 ORDER BY date DESC LIMIT 10"
@@ -20,9 +20,10 @@ WHERE supports: =, !=, >, >=, <, <=; IN (v1, v2); LIKE / NOT LIKE (case and acce
 
 Joins use dot notation: payee.name, category.name, account.name (NOT payee_name). Amounts are in cents: $100.00 = 10000. Dates are quoted YYYY-MM-DD strings: date >= '2025-01-01'.
 An empty result may carry a "hint" naming a category.name, payee.name or account.name value that matches no entity, with the query that lists the exact names.
+Select raw_synced_data (the bank's raw record, large) only to troubleshoot bank sync.
 
 Tables:
-- transactions: id, date, amount, notes, cleared, account, payee, category
+- transactions: id, date, amount, notes, cleared, account, payee, category, raw_synced_data
 - accounts: id, name, type, closed, offbudget
 - categories: id, name, group, is_income
 - payees: id, name

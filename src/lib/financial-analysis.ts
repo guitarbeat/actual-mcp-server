@@ -53,8 +53,9 @@ export type AnalysisTransaction = {
 
 export type FinancialAnalysisSnapshot = {
   transactions: AnalysisTransaction[];
-  // Transfer counterparts and opening/closing balances are populated only by the tools that need
-  // them (account-flow, #425, passes balanceAccountIds); the aggregate tool leaves them unset.
+  // The snapshot always carries the transfer counterparts (#425); account-flow uses them to name the
+  // funding account and the aggregate uses them to see an off-budget counterpart (#884). Opening and
+  // closing balances are populated only for the accounts a caller names (balanceAccountIds).
   transferCounterparts?: AnalysisTransaction[];
   accounts: AnalysisAccount[];
   categories: AnalysisCategory[];
@@ -188,7 +189,8 @@ export function postingRows(transactions: AnalysisTransaction[]): AnalysisTransa
 /**
  * Classify a posting row. A TRANSFER is detected from `transfer_id` FIRST, before any category or
  * income logic, so a transfer is never spending or income regardless of how it is categorized. That
- * is the exact fragility #398 identified in the existing summary tools.
+ * is the exact fragility #398 identified in the existing summary tools. account_flow uses this rule as
+ * is; the grouped aggregate goes through classifyForAggregate, which makes one exception (#884, ADR 0005).
  */
 export function classifyExternal(
   transaction: AnalysisTransaction,
@@ -203,6 +205,44 @@ export function classifyExternal(
   if (amount > 0 && category) return 'credit';
   if (amount > 0) return 'uncategorized-inflow';
   return 'expense';
+}
+
+/**
+ * #884 (ADR 0005): classification for the grouped aggregate only. A transfer leg that carries a
+ * category, sits on an ON-budget account and whose counterpart account is OFF-budget is classified
+ * like a regular transaction (income, expense or credit by category and sign). Everything else falls
+ * through to classifyExternal, so every other transfer stays a transfer.
+ *
+ * Why this reverses part of #398's "a transfer is never spending" rule: Actual asks for a category
+ * on the on-budget side of such a transfer and documents that side as "the same as a regular
+ * transaction". Upstream's budget "spent" (loot-core budget/base.ts sum-amount cells) sums every
+ * categorized row on on-budget accounts with no transfer filter, and its Spending report drops only
+ * income categories and off-budget accounts. #398 worried about a categorized transfer between two
+ * budget accounts; upstream clearCategory strips the category whenever both accounts share
+ * offbudget, and such a row stays a transfer here anyway. A counterpart that cannot be resolved also
+ * stays a transfer: reclassifying needs positive proof the other side is off budget.
+ *
+ * account_flow keeps classifyExternal: it reconciles balances through netTransferEffect, which a
+ * reclassified leg would break. Decided by the maintainer on 2026-12-15 ("follow what actual does").
+ */
+function classifyForAggregate(
+  transaction: AnalysisTransaction,
+  category: AnalysisCategory | undefined,
+  maps: Maps,
+): ExternalClassification {
+  if (transaction.transfer_id != null && category && transaction.starting_balance_flag !== true) {
+    const account = maps.accounts.get(transaction.account);
+    if (account && !bool(account.offbudget)) {
+      const counterpart = maps.transactions.get(transaction.transfer_id);
+      const payee = transaction.payee ? maps.payees.get(transaction.payee) : undefined;
+      const counterpartAccountId = counterpart?.account ?? payee?.transfer_acct ?? null;
+      const counterpartAccount = counterpartAccountId ? maps.accounts.get(counterpartAccountId) : undefined;
+      if (counterpartAccount && bool(counterpartAccount.offbudget)) {
+        return classifyExternal({ ...transaction, transfer_id: null }, category);
+      }
+    }
+  }
+  return classifyExternal(transaction, category);
 }
 
 function groupingFields(transaction: AnalysisTransaction, dimensions: GroupDimension[], maps: Maps) {
@@ -269,13 +309,33 @@ function addAggregate(target: AggregateValues, source: AggregateValues): void {
 export function aggregateTransactions(snapshot: FinancialAnalysisSnapshot, input: AggregateInput) {
   const maps = buildMaps(snapshot);
   const grouped = new Map<string, { dimensions: Record<string, string | null>; values: AggregateValues }>();
+  const excludedAccounts = new Map<string, { id: string; name: string }>();
+  // Counted with the same meaning as totals: transactionCount leaves transfer legs out and
+  // transferCount holds them (review of #881: one name must not mean two things in one response).
+  let excludedTransactions = 0;
+  let excludedTransfers = 0;
 
   for (const transaction of postingRows(snapshot.transactions)) {
     if (!matchesFilters(transaction, input, maps)) continue;
     const category = transaction.category ? maps.categories.get(transaction.category) : undefined;
-    const classification = classifyExternal(transaction, category);
+    const classification = classifyForAggregate(transaction, category, maps);
     if (classification === 'income' && !input.includeIncome) continue;
     if (classification === 'transfer' && input.excludeTransfers) continue;
+    // #881 (from PR #879): off-budget accounts (investments, loans, assets) carry no categories, so
+    // their rows would land in Uncategorized as spending. Actual's own reports leave them out by
+    // default; so do we, unless accountIds names the account. Judged after the other skips, so a row
+    // another filter drops is not reported as an off-budget exclusion.
+    if (!input.accountIds) {
+      const account = maps.accounts.get(transaction.account);
+      if (bool(account?.offbudget)) {
+        if (classification === 'transfer') excludedTransfers += 1;
+        else excludedTransactions += 1;
+        if (!excludedAccounts.has(transaction.account)) {
+          excludedAccounts.set(transaction.account, { id: transaction.account, name: account?.name ?? transaction.account });
+        }
+        continue;
+      }
+    }
 
     const dimensions = groupingFields(transaction, input.groupBy, maps);
     const key = JSON.stringify(dimensions);
@@ -304,7 +364,11 @@ export function aggregateTransactions(snapshot: FinancialAnalysisSnapshot, input
   const totals = zeroAggregate();
   for (const entry of grouped.values()) addAggregate(totals, entry.values);
 
-  return { dateRange: { startDate: input.startDate, endDate: input.endDate }, groups, totals };
+  const result = { dateRange: { startDate: input.startDate, endDate: input.endDate }, groups, totals };
+  if (excludedTransactions + excludedTransfers === 0) return result;
+  // Present only when something was left out, so the caller can name those accounts next call.
+  const accounts = [...excludedAccounts.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return { ...result, excludedOffBudget: { transactionCount: excludedTransactions, transferCount: excludedTransfers, accounts } };
 }
 
 // ---- Account flow (#425) --------------------------------------------------------------------------
@@ -489,7 +553,10 @@ export type RecurringInput = {
   includeInactive: boolean;
 };
 
-function paymentEvents(snapshot: FinancialAnalysisSnapshot, input: RecurringInput, maps: Maps): PaymentEvent[] {
+// #907: what paymentEvents left out because the account is off budget and accountIds did not name it.
+type OffBudgetExclusions = { transactionCount: number; accounts: Map<string, { id: string; name: string }> };
+
+function paymentEvents(snapshot: FinancialAnalysisSnapshot, input: RecurringInput, maps: Maps, excluded: OffBudgetExclusions): PaymentEvent[] {
   const selected = input.accountIds ? new Set(input.accountIds) : null;
   const events: PaymentEvent[] = [];
 
@@ -516,6 +583,20 @@ function paymentEvents(snapshot: FinancialAnalysisSnapshot, input: RecurringInpu
     }
 
     if (amount <= 0 || !payeeId) continue;
+    // #907 (aligns with #881/#882): off-budget accounts are tracking accounts, so their outflows are
+    // not bills. Left out unless accountIds names the account. Judged after every other skip, so a row
+    // another rule drops is never reported here, and before series detection, so a lone or stopped
+    // off-budget outflow is still listed. One count per parent transaction.
+    if (!selected) {
+      const account = maps.accounts.get(transaction.account);
+      if (bool(account?.offbudget)) {
+        excluded.transactionCount += 1;
+        if (!excluded.accounts.has(transaction.account)) {
+          excluded.accounts.set(transaction.account, { id: transaction.account, name: account?.name ?? transaction.account });
+        }
+        continue;
+      }
+    }
     events.push({ id: transaction.id, date: transaction.date, amount, payeeId, accountId: transaction.account });
   }
 
@@ -666,7 +747,8 @@ function inactiveAt(endDate: string, expectedNextDate: string | undefined, frequ
 export function summarizeRecurringExpenses(snapshot: FinancialAnalysisSnapshot, input: RecurringInput) {
   const maps = buildMaps(snapshot);
   const byPayeeAccount = new Map<string, PaymentEvent[]>();
-  for (const event of paymentEvents(snapshot, input, maps)) {
+  const excluded: OffBudgetExclusions = { transactionCount: 0, accounts: new Map() };
+  for (const event of paymentEvents(snapshot, input, maps, excluded)) {
     const key = `${event.payeeId}:${event.accountId}`;
     const values = byPayeeAccount.get(key) ?? [];
     values.push(event);
@@ -727,11 +809,15 @@ export function summarizeRecurringExpenses(snapshot: FinancialAnalysisSnapshot, 
     }];
   }).sort((a, b) => a.payeeName.localeCompare(b.payeeName) || b.latestAmount - a.latestAmount);
 
-  return {
+  const result = {
     dateRange: { startDate: input.startDate, endDate: input.endDate },
     series,
     totalAnnualizedRecurringExpenses: series
       .filter(item => item.active)
       .reduce((total, item) => total + item.annualizedAmount, 0),
   };
+  if (excluded.transactionCount === 0) return result;
+  // Present only when something was left out, so the caller can name those accounts next call.
+  const accounts = [...excluded.accounts.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return { ...result, excludedOffBudget: { transactionCount: excluded.transactionCount, accounts } };
 }

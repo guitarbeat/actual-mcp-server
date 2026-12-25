@@ -33,7 +33,7 @@
  */
 
 import { ToolUnavailableError, type ToolUnavailableSetting } from './errors.js';
-import { resolveToolAlias } from './tool-aliases.js';
+import { COMPACT_ALIAS_DETAILS, resolveToolAlias } from './tool-aliases.js';
 
 /** Every registered tool belongs to exactly ONE of these (guarded by the unit test). */
 export const TOOLSETS = {
@@ -48,6 +48,8 @@ export const TOOLSETS = {
     'actual_server_info',
     'actual_server_get_version',
     'actual_tags_list',
+    'actual_dashboard_pages_list',
+    'actual_dashboard_widgets_list',
     'actual_account_groups_list',
     'actual_budgets_list_available',
     'actual_budgets_get_all',
@@ -89,6 +91,10 @@ export const TOOLSETS = {
     'actual_budget_updates_batch',
     'actual_notes_get',
     'actual_notes_update',
+    'actual_categories_get_automations',
+    'actual_budgets_apply_templates',
+    'actual_budgets_run_cleanup',
+    'actual_categories_set_automations',
   ],
   rules: [
     'actual_rules_get',
@@ -125,6 +131,15 @@ export const TOOLSETS = {
     'actual_tags_create',
     'actual_tags_update',
     'actual_tags_delete',
+    'actual_dashboard_pages_create',
+    'actual_dashboard_pages_rename',
+    'actual_dashboard_pages_delete',
+    'actual_dashboard_pages_reset',
+    'actual_dashboard_widgets_add',
+    'actual_dashboard_widgets_update',
+    'actual_dashboard_widgets_remove',
+    'actual_dashboard_widgets_copy',
+    'actual_dashboard_layout_update',
     'actual_accounts_close',
     'actual_accounts_reopen',
     'actual_payees_merge',
@@ -148,13 +163,21 @@ export const TOOLSET_NAMES = Object.keys(TOOLSETS) as ToolsetName[];
  * name is. Presets are exempt from the one-group-per-tool rule.
  *
  * `chat` is seeded from a real day-to-day chat-assistant flow (#477): bootstrap, one read
- * path, the batch writes, and the few single writes a chat assistant needs. It is 12 tools
- * where the full surface is 83, roughly a 76% cut in tools/list bytes.
+ * path, the batch writes, and the few single writes a chat assistant needs. It is 16 tools
+ * where the full surface is 85, roughly a 77% cut in tools/list bytes (29,201 of 126,533 on the legacy surface).
  *
  * actual_budgets_get_month is in it on purpose (decision recorded on #483): budget_updates_batch
  * and budgets_set_amount tell the model to read a month back with it, and query_run has no
- * budget-month table to stand in. actual_budgets_get_months is NOT in it: the out-of-range
- * refusal from setAmount and the batch already states the budget's first and last month.
+ * budget-month table to stand in.
+ *
+ * #770 reversed the #483 decision to leave actual_budgets_get_months out (the out-of-range
+ * refusal states the range). The compact list_budget_months default action is the bare `list`,
+ * which is that tool and has no such refusal to fall back on, so a published tool whose
+ * no-argument form is refused is worse than 16 bytes of preset. The same reasoning added the
+ * three read-only topics of get_context (server_info, server_get_version, preferences_get):
+ * `chat` agrees with every compact action it publishes for the cheap read-only first calls.
+ * Writers stay out; an action whose legacy tool is not selected is left out of the compact
+ * tool's published selector, fields and description instead (src/compact/dispatch.ts).
  * tests/unit/toolsets.test.js scans every member's description and input schema for
  * references to tools the preset hides, and each such reference must name a published
  * substitute there, so a preset cannot quietly point the model at a tool it cannot call.
@@ -173,11 +196,32 @@ export const PRESETS = {
     'actual_budgets_transfer',
     'actual_budgets_set_amount',
     'actual_budgets_get_month',
+    'actual_budgets_get_months',
+    'actual_server_info',
+    'actual_server_get_version',
+    'actual_preferences_get',
   ],
 } as const satisfies Record<string, readonly string[]>;
 
 export type PresetName = keyof typeof PRESETS;
 export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
+
+/**
+ * Experimental upstream surfaces (ADR 0003, ADR 0004): feature name to the legacy tools that
+ * belong to it. A tool listed here is NOT published and is refused unless its feature is named
+ * in MCP_EXPERIMENTAL, whatever MCP_TOOLSETS selects. The tool still belongs to exactly one
+ * toolset above; this table only adds the opt-in. Graduation of a feature is deleting its row.
+ * MCP_EXPERIMENTAL is a publication gate, not an authorisation control.
+ */
+export const EXPERIMENTAL: Readonly<Record<string, readonly string[]>> = {
+  budget_automations: ['actual_categories_get_automations', 'actual_budgets_apply_templates', 'actual_budgets_run_cleanup', 'actual_categories_set_automations'],
+};
+export const EXPERIMENTAL_NAMES: readonly string[] = Object.keys(EXPERIMENTAL);
+
+/** The experimental feature a legacy tool belongs to, or undefined for an ordinary tool. */
+export function experimentalFeatureOf(tool: string): string | undefined {
+  return EXPERIMENTAL_NAMES.find((feature) => EXPERIMENTAL[feature]!.includes(tool));
+}
 
 /**
  * Every tool that can change a budget or server state, for MCP_READ_ONLY.
@@ -203,9 +247,12 @@ export const WRITE_CAPABLE: ReadonlySet<string> = new Set([
   'actual_bank_sync',
   'actual_budget_updates_batch',
   'actual_budgets_export',
+  'actual_budgets_apply_templates',
   'actual_budgets_hold_for_next_month',
   'actual_budgets_import',
   'actual_budgets_reset_hold',
+  'actual_budgets_run_cleanup',
+  'actual_categories_set_automations',
   'actual_budgets_set_amount',
   'actual_budgets_set_carryover',
   'actual_budgets_switch',
@@ -216,6 +263,15 @@ export const WRITE_CAPABLE: ReadonlySet<string> = new Set([
   'actual_category_groups_create',
   'actual_category_groups_delete',
   'actual_category_groups_update',
+  'actual_dashboard_pages_create',
+  'actual_dashboard_pages_delete',
+  'actual_dashboard_pages_rename',
+  'actual_dashboard_pages_reset',
+  'actual_dashboard_layout_update',
+  'actual_dashboard_widgets_add',
+  'actual_dashboard_widgets_copy',
+  'actual_dashboard_widgets_remove',
+  'actual_dashboard_widgets_update',
   'actual_notes_update',
   'actual_payees_create',
   'actual_payees_delete',
@@ -250,6 +306,8 @@ export interface ToolsetSettings {
   tools: string;
   /** MCP_READ_ONLY, already parsed by configSchema. */
   readOnly: boolean;
+  /** MCP_EXPERIMENTAL: comma list of enabled experimental feature names. Empty or omitted means none. */
+  experimental?: string;
   /** MCP_TOOL_SURFACE (#671). Optional: a three-field caller (the pure unit tests) gets `legacy`; the server always passes the validated config value, `compact` by default. */
   surface?: ToolSurface;
 }
@@ -287,6 +345,8 @@ export interface PublishedPolicy {
     readonly tools: readonly string[];
     readonly readOnly: boolean;
     readonly surface: ToolSurface;
+    /** The enabled experimental feature names (empty by default). */
+    readonly experimental: readonly string[];
   };
 }
 
@@ -301,6 +361,7 @@ interface LegacyResolution {
   /** Legacy names MCP_TOOLSETS and MCP_TOOLS select, before MCP_READ_ONLY is applied. */
   readonly selected: ReadonlySet<string>;
   readonly mappedAliases: { alias: string; tool: string }[];
+  readonly experimental: readonly string[];
 }
 
 /**
@@ -312,13 +373,22 @@ interface LegacyResolution {
 function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSettings): LegacyResolution {
   const registered = new Set(registeredNames);
   // A table naming a tool the registry lacks would advertise something that cannot run.
-  for (const [kind, table] of [['Toolset', TOOLSETS], ['Preset', PRESETS]] as const) {
+  for (const [kind, table] of [['Toolset', TOOLSETS], ['Preset', PRESETS], ['Experimental feature', EXPERIMENTAL]] as const) {
     for (const [name, members] of Object.entries(table) as [string, readonly string[]][]) {
       const missing = members.filter((m) => !registered.has(m));
       if (missing.length > 0) {
         throw new Error(`${kind} "${name}" names tools that are not registered: ${missing.join(', ')}`);
       }
     }
+  }
+
+  const enabledFeatures = [...new Set(splitList(settings.experimental ?? ''))];
+  const unknownFeatures = enabledFeatures.filter((f) => !EXPERIMENTAL_NAMES.includes(f));
+  if (unknownFeatures.length > 0) {
+    throw new Error(
+      `Unknown name in MCP_EXPERIMENTAL: ${unknownFeatures.map((f) => `"${f}"`).join(', ')}. ` +
+        `Valid names: ${EXPERIMENTAL_NAMES.join(', ')}`,
+    );
   }
 
   const validToolsets = ['all', ...TOOLSET_NAMES, ...PRESET_NAMES];
@@ -341,6 +411,9 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
   // De-duplicated after mapping: an operator migrating may list the old and the new name side
   // by side, which must publish (and report) the tool once.
   const extras = [...new Set(splitList(settings.tools).map((t) => {
+    // #705: an alias of a COMPACT tool (manage_tags) is not a legacy name. It stays as written so the
+    // unknown-tool error below names the word the operator wrote, instead of its compact target.
+    if (COMPACT_ALIAS_DETAILS.has(t)) return t;
     const tool = resolveToolAlias(t);
     if (tool !== t) mappedAliases.push(Object.freeze({ alias: t, tool }));
     return tool;
@@ -350,6 +423,18 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
     throw new Error(
       `Unknown tool in MCP_TOOLS: ${unknownTools.map((t) => `"${t}"`).join(', ')}. ` +
         `Use the full registered name, for example actual_accounts_list. Registered tools: ${[...registered].sort().join(', ')}`,
+    );
+  }
+
+  const gatedNames = extras.filter((t) => {
+    const feature = experimentalFeatureOf(t);
+    return feature !== undefined && !enabledFeatures.includes(feature);
+  });
+  if (gatedNames.length > 0) {
+    throw new Error(
+      gatedNames
+        .map((t) => `MCP_TOOLS names "${t}", which belongs to the experimental feature "${experimentalFeatureOf(t)}". Add it to MCP_EXPERIMENTAL to publish it.`)
+        .join(' '),
     );
   }
 
@@ -363,6 +448,13 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
     }
   }
   extras.forEach((n) => selected.add(n));
+  // A tool of a feature that is not enabled leaves `selected` whatever put it there (MCP_TOOLSETS=all
+  // selects every registered name), so no selection path can publish it.
+  const gatedOff = new Set<string>();
+  for (const feature of EXPERIMENTAL_NAMES) {
+    if (!enabledFeatures.includes(feature)) EXPERIMENTAL[feature]!.forEach((n) => gatedOff.add(n));
+  }
+  gatedOff.forEach((n) => selected.delete(n));
 
   const published: string[] = [];
   const hidden = new Map<string, ToolUnavailableSetting>();
@@ -370,11 +462,14 @@ function resolveLegacy(registeredNames: readonly string[], settings: ToolsetSett
     // Read-only is checked FIRST: while it is on, adding a writer to MCP_TOOLSETS or MCP_TOOLS
     // cannot publish it, so MCP_READ_ONLY is the setting to change first when both hide a tool.
     if (settings.readOnly && WRITE_CAPABLE.has(name)) hidden.set(name, 'MCP_READ_ONLY');
+    // Its own reason, never MCP_TOOLSETS: a compact MCP_TOOLS entry waives an MCP_TOOLSETS hide,
+    // which would let the compact action run with the feature off.
+    else if (gatedOff.has(name)) hidden.set(name, 'MCP_EXPERIMENTAL');
     else if (!selected.has(name)) hidden.set(name, 'MCP_TOOLSETS');
     else published.push(name);
   }
 
-  return { published, hidden, requested, extras, selected, mappedAliases };
+  return { published, hidden, requested, extras, selected, mappedAliases, experimental: enabledFeatures };
 }
 
 /**
@@ -416,10 +511,16 @@ export function resolvePublishedToolNames(
   // it; a compact tool named there selects every legacy tool its actions call, so each of its
   // actions works, while MCP_READ_ONLY still wins over it (it hides in the legacy pass).
   const compactExtras: string[] = [];
+  // #705: names written as an alias of a compact tool (manage_tags); see the compact branch.
+  const compactAliased: string[] = [];
   let legacySettings = settings;
   if (surface === 'compact') {
     const compactNames = new Set(compactTools.map((c) => c.name));
-    compactExtras.push(...new Set(splitList(settings.tools)));
+    // #705: a compact alias (manage_tags) publishes its target but selects ONLY the operations the
+    // alias may reach (COMPACT_ALIAS_DETAILS), so naming it never widens access to the target's others.
+    const written = [...new Set(splitList(settings.tools))];
+    compactAliased.push(...written.filter((t) => COMPACT_ALIAS_DETAILS.has(t) && compactNames.has(resolveToolAlias(t))));
+    compactExtras.push(...new Set(written.map((t) => (compactAliased.includes(t) ? resolveToolAlias(t) : t))));
     const unknown = compactExtras.filter((t) => !compactNames.has(t));
     if (unknown.length > 0) {
       const legacyNamed = unknown.filter((t) => legacyNames.has(t) || resolveToolAlias(t) !== t);
@@ -437,7 +538,7 @@ export function resolvePublishedToolNames(
     // The mirror of the compact case above: a compact name under `legacy` stops startup naming
     // the setting that would publish it, instead of the generic hint to use an actual_ name.
     const compactNames = new Set(compactTools.map((c) => c.name));
-    const compactNamed = [...new Set(splitList(settings.tools))].filter((t) => compactNames.has(t));
+    const compactNamed = [...new Set(splitList(settings.tools))].filter((t) => compactNames.has(t) || COMPACT_ALIAS_DETAILS.has(t));
     if (compactNamed.length > 0) {
       throw new Error(
         `Unknown tool in MCP_TOOLS: ${compactNamed.map((t) => `"${t}"`).join(', ')}. ` +
@@ -448,9 +549,19 @@ export function resolvePublishedToolNames(
   }
   const legacy = resolveLegacy(registeredNames, legacySettings);
   const selectedLegacy = new Set(legacy.selected);
+  const mappedAliases = [...legacy.mappedAliases];
   if (surface === 'compact') {
+    // A compact name written as itself selects everything it maps to; one written only through an
+    // alias does not, so it is skipped here and its alias adds just its own operations below.
+    const aliasedOnly = new Set(compactAliased.map(resolveToolAlias));
     for (const tool of compactTools) {
-      if (compactExtras.includes(tool.name)) tool.legacy.forEach((n) => selectedLegacy.add(n));
+      const named = compactExtras.includes(tool.name) && (!aliasedOnly.has(tool.name) || splitList(settings.tools).includes(tool.name));
+      if (named) tool.legacy.forEach((n) => selectedLegacy.add(n));
+    }
+    for (const alias of compactAliased) {
+      const target = resolveToolAlias(alias);
+      mappedAliases.push(Object.freeze({ alias, tool: target }));
+      COMPACT_ALIAS_DETAILS.get(alias)!.legacy.forEach((n) => selectedLegacy.add(n));
     }
   }
   const published: string[] = [];
@@ -494,12 +605,13 @@ export function resolvePublishedToolNames(
     published: Object.freeze(published),
     hidden,
     registered: total,
-    mappedAliases: Object.freeze(legacy.mappedAliases),
+    mappedAliases: Object.freeze(mappedAliases),
     settings: Object.freeze({
       toolsets: Object.freeze(legacy.requested),
       tools: Object.freeze(surface === 'compact' ? compactExtras : legacy.extras),
       readOnly: settings.readOnly,
       surface,
+      experimental: Object.freeze(legacy.experimental),
     }),
   });
 }
@@ -518,7 +630,7 @@ export function unavailableError(policy: PublishedPolicy, tool: string): ToolUna
   if (reason === 'MCP_TOOLSETS' && policy.settings?.surface === 'compact' && tool.startsWith('actual_')) {
     return new ToolUnavailableError(tool, 'MCP_TOOL_SURFACE', 'compact');
   }
-  return new ToolUnavailableError(tool, reason, policy.settings?.surface);
+  return new ToolUnavailableError(tool, reason, policy.settings?.surface, 'tool', experimentalFeatureOf(tool));
 }
 
 /**
@@ -539,9 +651,23 @@ export function readOnlyError(policy: PublishedPolicy, tool: string): ToolUnavai
  * `all`) is still refused naming that setting, exactly as a direct call is. Fails closed:
  * a missing hide reason counts as MCP_TOOLSETS, and the bypass needs the `compact` surface.
  */
-export function operationUnavailableError(policy: PublishedPolicy, tool: string): ToolUnavailableError | undefined {
+export function operationUnavailableError(
+  policy: PublishedPolicy,
+  tool: string,
+  /** Set when a compact action is the caller (#770): the refusal then says the ACTION is not enabled. */
+  via?: { tool: string; action: string },
+): ToolUnavailableError | undefined {
   if (policy.published.includes(tool)) return undefined;
   const reason = policy.hidden.get(tool) ?? 'MCP_TOOLSETS';
   if (reason === 'MCP_TOOL_SURFACE' && policy.settings?.surface === 'compact') return undefined;
-  return new ToolUnavailableError(tool, reason, policy.settings?.surface);
+  return new ToolUnavailableError(tool, reason, policy.settings?.surface, via ? 'action' : 'tool', experimentalFeatureOf(tool));
+}
+
+/**
+ * Whether a compact action may call this legacy tool (#770): the same two checks callOperation
+ * makes, so what a compact tool advertises is exactly what it will not refuse. It reads the
+ * policy only, never an annotation.
+ */
+export function isOperationPublished(policy: PublishedPolicy, tool: string): boolean {
+  return readOnlyError(policy, tool) === undefined && operationUnavailableError(policy, tool) === undefined;
 }

@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { CommonSchemas } from '../../lib/schemas/common.js';
-import type { CompactActionRow, CompactToolSpec } from '../types.js';
+import { CommonSchemas, TX_IMPORT_CHILD_KEYS, TX_IMPORT_ROW_KEYS, TX_UPDATE_NEEDS_A_FIELD, TX_UPDATE_NOT_NULL_KEYS, hasFieldToChange } from '../../lib/schemas/common.js';
+import { FULL_SURFACE, type CompactActionRow, type CompactToolSpec, type DescriptionContext } from '../types.js';
 
 /**
  * manage_transactions (#675): the compact front for the seven transaction writers.
@@ -31,17 +31,18 @@ const id = z.string().describe('Transaction id.');
 const account = z.string().nullable().optional().describe('Account id.');
 const date = z.string().nullable().optional().describe('YYYY-MM-DD.');
 const amount = z.number().nullable().optional().describe('Integer cents, outflow negative.');
-const payee = z.string().nullable().optional().describe('Payee id (update: or name).');
-const payeeName = z.string().nullable().optional().describe('Payee name.');
+const payee = z.string().nullable().optional().describe('Payee id.');
+const payeeName = z.string().nullable().optional().describe('Payee name (matched, else created).');
 const importedPayee = z.string().nullable().optional().describe('Imported payee.');
 const category = z.string().nullable().optional().describe('Category id.');
 // No maxLength here: with it Zod publishes anyOf [string, null], which some function-schema
 // clients reject. capNotes enforces the 1000 character cap where the legacy tool has one.
-const notes = z.string().nullable().optional().describe('Notes.');
+const notes = z.string().nullable().optional().describe('Notes; "#word" tags it.');
 const cleared = z.boolean().nullable().optional().describe('Cleared flag.');
 const importedId = z.string().nullable().optional().describe('Source id.');
-const transferId = z.string().nullable().optional().describe('Transfer id.');
 const reconciled = z.boolean().nullable().optional().describe('Reconciled flag.');
+// #874: opt-in to the upstream behaviour of adding a new counterpart row for a transfer payee.
+const createCounterpart = z.boolean().optional().describe('Add a transfer row anyway.');
 const subtransactions = z.array(z.looseObject({ amount: z.number() })).optional().describe('Split {amount, category?, notes?}; cents sum to amount.');
 
 /** The real, strict per-key schemas the light published ones stand in for. */
@@ -61,11 +62,12 @@ const REAL: Readonly<Record<string, z.ZodType>> = {
 const BATCH_ITEM = z
   .object({
     id: CommonSchemas.transactionId,
+    create_counterpart: z.boolean().optional(),
     fields: z
       .object({
-        account: CommonSchemas.accountId.nullable().optional(),
-        date: CommonSchemas.date.nullable().optional(),
-        amount: CommonSchemas.amountCents.nullable().optional(),
+        account: CommonSchemas.accountId.optional(),
+        date: CommonSchemas.date.optional(),
+        amount: CommonSchemas.amountCents.optional(),
         payee: z.string().nullable().optional(),
         payee_name: z.string().nullable().optional(),
         imported_payee: z.string().nullable().optional(),
@@ -73,10 +75,13 @@ const BATCH_ITEM = z
         notes: z.string().nullable().optional(),
         cleared: z.boolean().nullable().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((v) => hasFieldToChange(v, ''), { message: TX_UPDATE_NEEDS_A_FIELD }),
   })
   .strict();
 const TX_ITEM = z.looseObject({ date: CommonSchemas.date, amount: CommonSchemas.amountCents });
+const TX_ROW_KEYS: ReadonlySet<string> = new Set(TX_IMPORT_ROW_KEYS);
+const TX_CHILD_KEYS: ReadonlySet<string> = new Set(TX_IMPORT_CHILD_KEYS);
 
 const updates = z
   .array(z.looseObject({ id: z.string(), fields: z.looseObject({}) }))
@@ -88,7 +93,7 @@ const updates = z
       if (!r.success) ctx.addIssue({ code: 'custom', path: [i], message: r.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') });
     });
   })
-  .describe('1 to 50 {id, fields}; fields as update, minus imported_id, transfer_id, reconciled, subtransactions.');
+  .describe('1 to 50 {id, fields}; fields as update, minus imported_id, reconciled, subtransactions.');
 const accountIdImport = z.string().describe('Account id.');
 const txs = z
   .array(z.looseObject({ date: z.string(), amount: z.number() }))
@@ -97,6 +102,27 @@ const txs = z
     items.forEach((item, i) => {
       const r = TX_ITEM.safeParse(item);
       if (!r.success) ctx.addIssue({ code: 'custom', path: [i], message: r.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') });
+      // #749: an unknown key would reach the database layer, which throws "Field does not exist" with the row JSON.
+      const unknown = Object.keys(item).filter((key) => !TX_ROW_KEYS.has(key));
+      if (unknown.length > 0) {
+        const named = unknown.map((key) => `"${key}"`).join(', ');
+        ctx.addIssue({ code: 'custom', path: [i], message: `Unrecognized key${unknown.length > 1 ? 's' : ''}: ${named}` });
+      }
+      // #749: the same for a split child, which upstream spreads into the row.
+      const children = (item as { subtransactions?: unknown }).subtransactions;
+      if (Array.isArray(children)) {
+        children.forEach((child, j) => {
+          if (child === null || typeof child !== 'object') return;
+          const childAmount = (child as { amount?: unknown }).amount;
+          if (typeof childAmount === 'number' && !Number.isInteger(childAmount)) {
+            ctx.addIssue({ code: 'custom', path: [i, 'subtransactions', j, 'amount'], message: 'Amount must be an integer (cents)' });
+          }
+          const bad = Object.keys(child).filter((key) => !TX_CHILD_KEYS.has(key));
+          if (bad.length === 0) return;
+          const named = bad.map((key) => `"${key}"`).join(', ');
+          ctx.addIssue({ code: 'custom', path: [i, 'subtransactions', j], message: `Unrecognized key${bad.length > 1 ? 's' : ''}: ${named}` });
+        });
+      }
     });
   })
   .describe('Rows {date, amount, imported_id?, payee_name?, category?, notes?}.');
@@ -171,18 +197,23 @@ const updateFields = asFields(
       category,
       notes,
       imported_id: importedId,
-      transfer_id: transferId,
       cleared,
       reconciled,
       subtransactions,
+      create_counterpart: createCounterpart,
     })
     .superRefine((value, ctx) => {
       const v = value as Record<string, unknown>;
       strict(ctx, v);
-      // The refine runs inside planCall's `.strict()`; the unit test proves it survives that.
-      if (!Object.entries(v).some(([key, val]) => key !== 'id' && val !== undefined)) {
-        issue(ctx, 'id', 'update needs at least one field to change besides id');
+      // #814: account, date and amount are NOT NULL upstream. The flat key is shared with create
+      // (so it stays nullable in the published schema); update refuses null here, by name.
+      for (const key of TX_UPDATE_NOT_NULL_KEYS) {
+        if (v[key] === null) issue(ctx, key, 'cannot be null; omit it to leave it unchanged');
       }
+      // The refine runs inside planCall's `.strict()`; the unit test proves it survives that.
+      // #874: create_counterpart is an option, not a field to change.
+      const { create_counterpart: _option, ...changed } = v;
+      if (!hasFieldToChange(changed)) issue(ctx, 'id', TX_UPDATE_NEEDS_A_FIELD);
     }),
 );
 
@@ -202,28 +233,57 @@ const transferFields = asFields(
   }),
 );
 
+/** The published text covers only the actions and sibling tools this server carries (#770); the full surface is the default text. */
+function describe(ctx: DescriptionContext): string {
+  const a = (name: string) => ctx.hasAction(name);
+  const verbs = [
+    a('create') && 'create',
+    (a('update') || a('update_batch')) && 'change',
+    a('delete') && 'delete',
+    a('import') && 'import',
+    a('merge') && 'merge',
+    a('transfer') && 'transfer',
+  ].filter((x): x is string => typeof x === 'string');
+  const pointers = [
+    ctx.hasTool('search_transactions') && 'To read use search_transactions',
+    ctx.hasTool('list_entities') && 'ids come from list_entities',
+  ].filter((x): x is string => typeof x === 'string');
+  const updateDelete = ['update', 'delete'].filter(a);
+  const returns = [
+    ...(a('create') ? ['{ success, id } (create; id often null, success false when an id is unknown or a payee is a transfer payee)'] : []),
+    ...(updateDelete.length > 0 ? [`{ success } or { success, split } (${updateDelete.join(', ')})`] : []),
+    ...(a('update_batch') ? ['{ succeeded, failed, total, successCount, failureCount } (update_batch)'] : []),
+    ...(a('import') ? ['{ result: { added, updated, errors } } (import)'] : []),
+    ...(a('merge') ? ['{ result: { success, keptId, deletedId } } (merge)'] : []),
+    ...(a('transfer') ? ['{ result } (transfer; same or unknown account: result.success false)'] : []),
+  ];
+  const lead = verbs.length > 1 ? `${verbs.slice(0, -1).join(', ')} or ${verbs[verbs.length - 1]}` : verbs.join('');
+  return (
+    `${lead.charAt(0).toUpperCase()}${lead.slice(1)} transactions; pick one \`action\`. Writes. ` +
+    (pointers.length > 0 ? `${pointers.join('; ').replace(/^./, (c) => c.toUpperCase())}. ` : '') +
+    'Cents are integers, outflows negative; dates YYYY-MM-DD. Other fields are refused. ' +
+    (a('create') ? 'create: account, date, amount; optional payee, payee_name, notes, category, cleared, imported_id, subtransactions. ' : '') +
+    (a('update') ? 'update: id and at least one of account, date, amount, payee, payee_name, imported_payee, category, notes, imported_id, cleared, reconciled, subtransactions; null clears payee, category or notes. A transfer payee is refused if its account has an unlinked opposite row within 7 days; create_counterpart: true overrides. ' : '') +
+    (a('update_batch') ? 'update_batch: updates (1 to 50), items may set create_counterpart, NOT atomic, reported per item, no splits. ' : '') +
+    (a('delete') ? 'delete: id; DESTRUCTIVE, permanent, balances change, cannot be undone. ' : '') +
+    (a('import') ? 'import: account_id, txs; matched like a bank import (rules applied; duplicates by imported_id or same amount within 7 days). ' : '') +
+    (a('merge') ? 'merge: ids (two); DESTRUCTIVE, keeps one row by the upstream rule, deletes the other, cannot be undone. ' : '') +
+    (a('transfer') ? 'transfer: from_account, to_account, amount (positive), date; optional notes. ' : '') +
+    `Returns ${returns.join(', ')}.`
+  );
+}
+
 export const manageTransactions: CompactToolSpec = {
   name: 'manage_transactions',
   domain: 'Changing data',
   summary: 'Create, change, delete, import, merge or transfer transactions.',
   examplePrompt: 'Add a $12.50 coffee purchase to my checking account for today.',
-  description:
-    'Create, change, delete, import, merge or transfer transactions; pick one `action`. Writes. ' +
-    'To read use search_transactions; ids come from list_entities. Cents are integers, outflows negative; dates YYYY-MM-DD. Other fields are refused. ' +
-    'create: account, date, amount; optional payee, payee_name, notes, category, cleared, imported_id, subtransactions. ' +
-    'update: id and at least one of account, date, amount, payee, payee_name, imported_payee, category, notes, imported_id, transfer_id, cleared, reconciled, subtransactions; null clears. ' +
-    'update_batch: updates (1 to 50), NOT atomic, reported per item, no splits. ' +
-    'delete: id; DESTRUCTIVE, permanent, balances change, cannot be undone. ' +
-    'import: account_id, txs; matched like a bank import (rules applied; duplicates by imported_id or same amount within 7 days). ' +
-    'merge: ids (two); DESTRUCTIVE, keeps one row by the upstream rule, deletes the other, cannot be undone. ' +
-    'transfer: from_account, to_account, amount (positive), date; optional notes. ' +
-    'Returns { success, id } (create; id often null, success false for an unknown account), { success } or { success, split } (update, delete), ' +
-    '{ succeeded, failed, total, successCount, failureCount } (update_batch), { result: { added, updated, errors } } (import), ' +
-    '{ result: { success, keptId, deletedId } } (merge), { result } (transfer; same or unknown account: result.success false).',
+  description: describe(FULL_SURFACE),
+  describeFor: describe,
   selector: 'action',
   actions: new Map<string, CompactActionRow>([
     ['create', { legacy: 'actual_transactions_create', fields: createFields }],
-    ['update', { legacy: 'actual_transactions_update', fields: updateFields, wrap: { into: 'fields', top: ['id'] } }],
+    ['update', { legacy: 'actual_transactions_update', fields: updateFields, wrap: { into: 'fields', top: ['id', 'create_counterpart'] } }],
     ['update_batch', { legacy: 'actual_transactions_update_batch', fields: z.object({ updates }) }],
     ['delete', { legacy: 'actual_transactions_delete', fields: deleteFields }],
     ['import', { legacy: 'actual_transactions_import', fields: importFields, rename: { account_id: 'accountId' } }],

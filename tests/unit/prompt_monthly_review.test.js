@@ -105,5 +105,80 @@ await check('offer matrix through the real policy: compact, all and compact read
   assert.ok(!(await offered({ surface: 'legacy' })).includes('monthly_review'));
 });
 
+// ---------------------------------------------------------------- #772
+const { formatZodError } = await import('../../dist/src/lib/zod-error-format.js');
+const messageOf = (args) => {
+  try { render(args); } catch (err) { return formatZodError(err, def.argsSchema); }
+  throw new Error(`expected a refusal for ${JSON.stringify(args)}`);
+};
+const occurrences = (s, sub) => s.split(sub).length - 1;
+const NOISE = /pattern|at most|\^|\$/;
+await check('an empty or blank month is the default; a bad month is one readable message (#772)', () => {
+  const base = render({});
+  assert.strictEqual(render({ month: '' }), base);
+  assert.strictEqual(render({ month: '   ' }), base);
+  assert.ok(render({ month: ' 2024-02 ' }).includes('2024-02-29'));
+  for (const bad of ['October', '2026-13', '2026-1']) {
+    const m = messageOf({ month: bad });
+    assert.ok(m.includes('month: must be YYYY-MM'), m);
+    assert.strictEqual(occurrences(m, 'must'), 1, m);
+    assert.ok(!NOISE.test(m) && !m.includes(bad), m);
+  }
+  assert.throws(() => def.argsSchema.parse({ month: '' }));
+});
+
+// #781: a month the budget does not cover. list_budget_months with such a month throws, so the
+// text lists the budget months first and says what to skip.
+await check('monthly_review lists the budget months first and says what to skip for a month outside them (#781)', () => {
+  const text = render({ month: '2026-10' });
+  const para = 'Before step 1, call list_budget_months with no month to get the months the budget covers. If 2026-10 is not in that list, the budget has no data for it: do not call list_budget_months with 2026-10, say that the budget does not cover 2026-10, '  + 'and skip step 2 and the searches in step 4. Answer from step 3 alone: income, expenses and the savings rate, with no budgeted, overspent or unused-budget figures.';
+  assert.ok(text.includes(para), 'the paragraph is missing or changed');
+  assert.ok(text.indexOf(para) < text.indexOf('\n1. '), 'the paragraph comes before step 1');
+  assert.ok(!text.includes('{'), 'no unfilled placeholder');
+  assert.ok(!text.includes('this month'));
+  assert.strictEqual(text.split(para).length - 1, 1, 'the paragraph appears exactly once');
+});
+
+
+// #774: the clock is stubbed from LOCAL components, which is what dates.ts reads, so the results
+// do not depend on the day the test runs or on TZ.
+const RealDate = Date;
+function withClock(y, monthIndex, d, h, fn) {
+  globalThis.Date = class extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(y, monthIndex, d, h, 0, 0); }
+    static now() { return new RealDate(y, monthIndex, d, h).getTime(); }
+  };
+  try { return fn(); } finally { globalThis.Date = RealDate; }
+}
+const countOf = (s, sub) => s.split(sub).length - 1;
+const EMPTY_LINE = 'If a step returns no rows, say so plainly and carry on with what exists. Do not widen the date range on your own.';
+const ZERO_LINE = 'If income is 0, say the savings rate cannot be computed instead of dividing by zero.';
+
+await check('a defaulted month says it came from the server clock and is not over (#774)', () => {
+  const text = withClock(2026, 9, 31, 23, () => render({}));
+  assert.ok(text.includes('from 2026-10-01 to 2026-10-31.'), text.split('\n')[0]);
+  assert.strictEqual(countOf(text, 'came from the server clock'), 1);
+  assert.strictEqual(countOf(text, 'That month is not over'), 1);
+  assert.ok(!text.includes('this month') && !text.includes('{'));
+  assert.ok(withClock(2026, 9, 31, 23, () => render({ month: '' })).includes('came from the server clock'), 'a blank month is a default (#772)');
+});
+
+await check('a supplied month, even the current one, carries no origin clause (#774)', () => {
+  for (const month of ['2026-09', '2026-10']) {
+    const text = withClock(2026, 9, 31, 23, () => render({ month }));
+    assert.ok(!text.includes('server clock') && !text.includes('not over'), month);
+  }
+});
+
+await check('monthly_review: empty step, Uncategorized, zero income and count 1000 sentences (#774)', () => {
+  const text = render({ month: '2026-10' });
+  assert.strictEqual(countOf(text, EMPTY_LINE), 1);
+  assert.ok(text.includes('Rows named Uncategorized have no category group'));
+  assert.ok(text.includes('report their total on its own line'));
+  assert.strictEqual(countOf(text, ZERO_LINE), 1);
+  assert.ok(text.includes('if it equals 1000'));
+  assert.ok(!text.includes('hasMore') && !text.includes('truncated'));
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

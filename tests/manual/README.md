@@ -34,6 +34,8 @@ tests/manual/
     ├── schedule.js            ← schedules: get, create (one-off + recurring), update, delete, negative UUID test
     ├── schedule_dates.js      ← schedule dates (#479): next dates, weekend move, completed, one-off, refusals
     ├── notes.js               ← notes: round-trip set/get, clear, budget-month template, orphan id guard
+    ├── category_automations.js ← experimental list_entities category_automations (#840) and manage_categories set_automations (#842, negatives only); skipped when not published
+    ├── budget_templates.js    ← experimental apply_templates / run_cleanup (#841); negatives only, skipped when not published
     ├── batch_uncategorized_rules_upsert.js
     │                          ← uncategorized txns · update_batch · rules_create_or_update (idempotency)
     └── advanced.js            ← composite functions: extendedTests, fullTests,
@@ -71,7 +73,7 @@ npm run test:integration:full
 npm run test:integration:cleanup
 ```
 
-The modules call the compact tools, so a direct `npm run test:integration:*` run against a server on the default surface (compact since #680: 15 tools; `all` publishes 100, `legacy` 85) must set `EXPECTED_TOOL_COUNT`.
+The modules call the compact tools, so a direct `npm run test:integration:*` run against a server on the default surface (compact since #680: 15 tools) must set `EXPECTED_TOOL_COUNT`. For `legacy` and `all`, take the number from the `[TOOLSETS] Publishing N of M` line the server logs at startup.
 
 ### Direct invocation
 
@@ -98,7 +100,7 @@ node tests/manual/index.js [MCP_URL] [TOKEN] [LEVEL] [CLEANUP]
 | `MCP_AUTH_TOKEN` | Bearer token |
 | `MCP_TEST_LEVEL` | Test level |
 | `ACTUAL_SERVER_URL` | Shown in cleanup prompt (default `http://localhost:5006`) |
-| `EXPECTED_TOOL_COUNT` | Expected registered tool count (default `85`) |
+| `EXPECTED_TOOL_COUNT` | Expected registered tool count (default `100`) |
 | `MCP_TEST_BANK_SYNC` | Enable bank sync tests (default `false`, set to `true` to enable) |
 
 Variables are loaded from the project root `.env` automatically.

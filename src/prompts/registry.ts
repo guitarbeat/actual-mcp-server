@@ -5,7 +5,18 @@
  */
 import { z } from 'zod';
 
-export type PromptArgument = { name: string; description: string; required: boolean };
+/** What render may know about the call: which schema keys were filled by a default (#774). */
+type RenderContext = { defaulted: ReadonlySet<string> };
+
+export type PromptArgument = {
+  name: string;
+  /** Human label (#775); required so no argument ships without one. */
+  title: string;
+  description: string;
+  required: boolean;
+  /** Candidates that start with the typed prefix, for completion/complete. Never serialised. */
+  complete?: (value: string) => string[];
+};
 
 export type PromptDefinition = {
   /** snake_case, unique in the registry (assertPromptNames). */
@@ -18,7 +29,7 @@ export type PromptDefinition = {
   requiredTools: string[];
   /** Strict (z.strictObject): an unknown argument key is refused rather than dropped. */
   argsSchema: z.ZodObject<z.ZodRawShape>;
-  render(args: Record<string, unknown>): string;
+  render(args: Record<string, unknown>, ctx: RenderContext): string;
 };
 
 const NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -34,10 +45,37 @@ export function resolveOfferedPrompts(
   return definitions.filter((d) => d.requiredTools.every((t) => offeredToolNames.has(t)));
 }
 
+/**
+ * An empty or blank string argument means "not provided" (#772): a form-based client sends `""`
+ * for an untouched optional field. For a plain object, a string that is blank after trim() is
+ * dropped and any other string is trimmed; every non-string value (null, a number) passes through
+ * so the strict schema still refuses it. Anything that is not a plain object is returned as it is.
+ * Built with Object.fromEntries so a `__proto__` key from JSON.parse stays an own key (and is
+ * refused by the strict schema); never assign with `out[k] = v`. Values are only removed or
+ * trimmed, never echoed. With `known` given, only those keys are touched: a blank value under an
+ * unknown key stays, so the strict schema refuses the key (a mistyped name is never silently
+ * ignored).
+ */
+export function normalizePromptArgs(raw: unknown, known?: ReadonlySet<string>): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  return Object.fromEntries(
+    Object.entries(raw).flatMap(([k, v]): [string, unknown][] => {
+      if (typeof v !== 'string' || (known && !known.has(k))) return [[k, v]];
+      const t = v.trim();
+      return t === '' ? [] : [[k, t]];
+    }),
+  );
+}
+
 /** Validate the raw (string) arguments and render. Throws a ZodError on a bad or missing value. */
 export function renderPrompt(definition: PromptDefinition, rawArgs: unknown): string {
-  const parsed = definition.argsSchema.parse(rawArgs ?? {});
-  return definition.render(parsed);
+  const known = new Set(definition.arguments.map((a) => a.name));
+  // The NORMALISED input decides what was defaulted (#774): a blank value (#772) is removed there,
+  // so it counts as defaulted; the parsed object cannot tell, because the schema fills defaults.
+  const given = normalizePromptArgs(rawArgs ?? {}, known) as Record<string, unknown>;
+  const parsed = definition.argsSchema.parse(given);
+  const defaulted = new Set(Object.keys(parsed).filter((k) => given[k] === undefined));
+  return definition.render(parsed, { defaulted });
 }
 
 export function assertPromptNames(definitions: readonly PromptDefinition[]): void {
@@ -48,6 +86,17 @@ export function assertPromptNames(definitions: readonly PromptDefinition[]): voi
     }
     if (seen.has(d.name)) throw new Error(`Duplicate prompt name "${d.name}"`);
     seen.add(d.name);
+  }
+}
+
+/** Every argument needs a non-empty title (#775). */
+export function assertArgumentTitles(definitions: readonly PromptDefinition[]): void {
+  for (const d of definitions) {
+    for (const a of d.arguments) {
+      if (typeof a.title !== 'string' || a.title.trim() === '') {
+        throw new Error(`Prompt "${d.name}" argument "${a.name}" needs a non-empty title`);
+      }
+    }
   }
 }
 

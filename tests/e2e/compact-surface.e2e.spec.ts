@@ -4,7 +4,7 @@
  * Project `docker-e2e-compact-stdio`, run as Step 6c of tests/e2e/run-docker-e2e.sh with
  * MCP_TEST_TRANSPORT=stdio and MCP_E2E_TOOL_SURFACE=compact (tests/e2e/stdio-client.ts passes it
  * to the exec'd server as MCP_TOOL_SURFACE=compact). It is the only run where the server
- * publishes ONLY the 15 compact tools, so it is the only place the compact-only dispatch path
+ * publishes ONLY the 14 compact tools, so it is the only place the compact-only dispatch path
  * (`operationUnavailableError` in src/lib/errors.ts) and the exact published tool list are seen
  * on the wire. The 85-tool surface is covered by docker-all-tools.e2e.spec.ts.
  *
@@ -26,12 +26,12 @@ const COMPACT_NAMES = [
   'manage_accounts',
   'manage_categories',
   'manage_payees',
-  'manage_tags',
   'manage_rules',
   'manage_schedules',
   'manage_transactions',
   'manage_budget_months',
   'manage_budget_files',
+  'manage_dashboards',
 ];
 
 const REFUSAL =
@@ -40,7 +40,7 @@ const REFUSAL =
 test.describe('compact surface (MCP_TOOL_SURFACE=compact)', () => {
   test.skip(!isStdio, 'the compact leg is a stdio project: run with MCP_TEST_TRANSPORT=stdio');
 
-  test('tools/list is exactly the 15 compact names and none start with actual_', async ({ mcp }) => {
+  test('tools/list is exactly the 14 compact names and none start with actual_', async ({ mcp }) => {
     const names = (await mcp.listTools()).map((t: { name: string }) => t.name);
     expect([...names].sort()).toEqual([...COMPACT_NAMES].sort());
     expect(names).toHaveLength(15);
@@ -81,16 +81,11 @@ test.describe('compact surface (MCP_TOOL_SURFACE=compact)', () => {
   });
 
   test('a direct legacy call is refused with the compact-surface message', async ({ mcp }) => {
-    // The refusal reaches the client as a thrown protocol error or as an isError result,
-    // depending on the SDK path; both carry the same message, so accept either.
-    let message = '';
-    try {
-      const res = await mcp.raw('actual_accounts_list', {});
-      expect(res.isError, 'the refusal must be an error').toBe(true);
-      message = res.content?.[0]?.text ?? '';
-    } catch (error) {
-      message = (error as Error).message;
-    }
+    // #769: a hidden legacy tool is a KNOWN tool refused by policy, so it is an isError result,
+    // on both transports. Exactly one shape: a thrown protocol error here would be a regression.
+    const res = await mcp.raw('actual_accounts_list', {});
+    expect(res.isError, 'the refusal must be an isError result').toBe(true);
+    const message = res.content?.[0]?.text ?? '';
     expect(message).toContain(REFUSAL);
   });
 });

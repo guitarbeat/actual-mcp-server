@@ -91,8 +91,9 @@ await check('published schema: flat, strict, month the only property, nothing re
   assert.ok(js.properties.month.description);
   assert.strictEqual(tool.outputSchema, undefined);
 });
-await check('description: read-only, Returns, month, siblings, no legacy name', () => {
-  for (const w of ['Read-only', 'Returns', 'month', 'YYYY-MM', 'manage_budget_months', 'summarize_transactions', 'list_entities', 'search_transactions']) assert.ok(spec.description.includes(w), w);
+await check('description: no Read-only restatement, Returns, month, siblings, no legacy name', () => {
+  for (const w of ['Returns', 'month', 'YYYY-MM', 'manage_budget_months', 'summarize_transactions', 'list_entities', 'search_transactions']) assert.ok(spec.description.includes(w), w);
+  assert.ok(!spec.description.includes('Read-only'), 'the readOnlyHint annotation is not restated (#713)');
   assert.ok(!/actual_/.test(spec.description));
 });
 await check('annotations: read-only, closed world, no target is write-capable', () => {
@@ -113,6 +114,13 @@ await check('4b: legacy names in an error are rewritten to this tool', async () 
   assert.strictEqual(e, boom);
   assert.ok(!/actual_/.test(e.message), e.message);
   assert.ok(/list_budget_months with month/.test(e.message) && /try list_budget_months(?! with)/.test(e.message), e.message);
+});
+
+await check('#758: the field meanings and the totalBudgeted sign are stated, Returns stays last', () => {
+  const lines = spec.description.split('\n');
+  assert.ok(lines.some((l) => l.startsWith('Fields: totalSpent') && l.includes('On an envelope budget totalBudgeted') && l.includes('tracking budget') && l.includes('sign reversed') && l.includes('totalSpent') && l.includes('forNextMonth')), 'a Fields line');
+  assert.ok(lines[lines.length - 1].startsWith('Returns'), 'Returns is still the last line');
+  assert.ok(lines.every((l) => l.length <= 400), 'every line is at most 400 characters');
 });
 
 console.log(`\n[compact-list-budget-months] Results: ${passed} passed, ${failed} failed`);
