@@ -52,6 +52,9 @@ function unseed(sessionId) {
 const evicted = [];
 connectionPool.onSessionEvicted((sessionId) => { evicted.push(sessionId); });
 
+// Wait for async pool initialization (which clears stale connections) before seeding.
+await connectionPool.initializationPromise;
+
 // Start from a clean table so totalSessions assertions are exact.
 connectionPool.connections.clear();
 
