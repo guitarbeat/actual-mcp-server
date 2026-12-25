@@ -25,7 +25,7 @@ import { join } from 'path';
 process.env.ACTUAL_SERVER_URL ??= 'http://127.0.0.1:5999';
 process.env.ACTUAL_PASSWORD ??= 'dummy';
 process.env.ACTUAL_BUDGET_SYNC_ID ??= '00000000-0000-0000-0000-000000000000';
-for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE']) delete process.env[k];
+for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE', 'MCP_EXPERIMENTAL']) delete process.env[k];
 
 let passed = 0;
 let failed = 0;
@@ -37,7 +37,7 @@ async function check(label, fn) {
 console.log('\n[compact-dispatch]');
 
 const { z } = await import('zod');
-const { resolvePublishedToolNames, WRITE_CAPABLE } = await import('../../dist/src/lib/toolsets.js');
+const { resolvePublishedToolNames, WRITE_CAPABLE, EXPERIMENTAL } = await import('../../dist/src/lib/toolsets.js');
 const { ToolUnavailableError } = await import('../../dist/src/lib/errors.js');
 const { dispatchCompact, buildCompactTool, compactLegacyNames, legacyPhrases } = await import('../../dist/src/compact/dispatch.js');
 const { NotFoundRefusal, isPreflightRefusal } = await import('../../dist/src/lib/errors.js');
@@ -75,6 +75,10 @@ const withDefault = { ...readerOnly, name: 'actual_fixture_default', defaultActi
 const ALL = { toolsets: 'all', tools: '', readOnly: false };
 await manager.initialize(ALL);
 const legacyNames = manager.getToolNames();
+// #840: a tool gated by MCP_EXPERIMENTAL is registered but published on no surface while its feature
+// is unnamed, so "the legacy list" is the registry minus the gated tools.
+const gatedNames = new Set(Object.values(EXPERIMENTAL).flat());
+const ungatedLegacy = legacyNames.filter((n) => !gatedNames.has(n));
 
 // Stub the legacy tools' call; every stub records what it was handed.
 const calls = [];
@@ -96,7 +100,7 @@ const reason = async (fn) => { try { await fn(); } catch (e) { return e; } retur
 
 await check('legacy surface (default): compact hidden for MCP_TOOL_SURFACE, legacy list unchanged', () => {
   const p = resolveWith({});
-  assert.deepStrictEqual([...p.published], legacyNames);
+  assert.deepStrictEqual([...p.published], ungatedLegacy);
   assert.strictEqual(p.hidden.get(spec.name), 'MCP_TOOL_SURFACE');
   assert.strictEqual(p.registered, legacyNames.length + 1);
   assert.strictEqual(p.settings.surface, 'legacy');
@@ -105,12 +109,12 @@ await check('legacy surface (default): compact hidden for MCP_TOOL_SURFACE, lega
 await check('compact surface: only the compact tool published, every legacy tool hidden for MCP_TOOL_SURFACE', () => {
   const p = resolveWith({ surface: 'compact' });
   assert.deepStrictEqual([...p.published], [spec.name]);
-  for (const n of legacyNames) assert.strictEqual(p.hidden.get(n), 'MCP_TOOL_SURFACE', n);
+  for (const n of legacyNames) assert.strictEqual(p.hidden.get(n), gatedNames.has(n) ? 'MCP_EXPERIMENTAL' : 'MCP_TOOL_SURFACE', n);
 });
 
 await check('all surface: legacy first, then compact', () => {
   const p = resolveWith({ surface: 'all' });
-  assert.deepStrictEqual([...p.published], [...legacyNames, spec.name]);
+  assert.deepStrictEqual([...p.published], [...ungatedLegacy, spec.name]);
 });
 
 await check('all surface: MCP_TOOLSETS narrows the legacy names and never hides a compact tool', () => {
@@ -564,6 +568,19 @@ await check('4b: error and hint under the createTool { result } wrapper are rewr
   assert.strictEqual(r.result.rows[0].error, RA, 'nothing deeper than the wrapper is walked');
 });
 
+await check('4b (#747): the error of each failed batch item is rewritten, top level and under { result }; other item keys are not', async () => {
+  const ph = legacyPhrases([routed]);
+  const item = () => ({ id: RA, error: `use ${RA}`, hint: `keep ${RA}` });
+  const ops = { callOperation: async () => ({ failed: [item(), null, 'x'], succeeded: [{ error: RA }], result: { failed: [item()] } }) };
+  const r = await dispatchCompact(ops, routed, { type: 'account' }, ph);
+  for (const f of [r.failed[0], r.result.failed[0]]) {
+    assert.ok(!/actual_/.test(f.error) && /fixture_routed with type account/.test(f.error), f.error);
+    assert.strictEqual(f.id, RA, 'an id is data');
+    assert.strictEqual(f.hint, `keep ${RA}`, 'only error is rewritten inside an item');
+  }
+  assert.strictEqual(r.succeeded[0].error, RA, 'only `failed` is walked');
+});
+
 await check('4b (#680 R3): a success `message` naming legacy tools is rewritten, top level and under { result }', async () => {
   const ph = legacyPhrases([routed]);
   const ops = { callOperation: async () => ({ message: `Imported 3. Verify with ${RA}.`, result: { message: `then ${RA}`, rows: [{ message: RA }] } }) };
@@ -621,8 +638,8 @@ await check('NEGATIVE: flat typing: two different name objects still publish an 
 
 // ---- registry and source guards ----
 
-await check('the shipped registry holds exactly the eleven compact tools so far (#672 to #676)', () => {
-  assert.deepStrictEqual(COMPACT_TOOLS.map((t) => t.name), ['get_context', 'list_entities', 'search_transactions', 'summarize_transactions', 'list_budget_months', 'run_query', 'manage_transactions', 'manage_accounts', 'manage_categories', 'manage_payees', 'manage_tags', 'manage_rules', 'manage_schedules', 'manage_budget_months', 'manage_budget_files']);
+await check('the shipped registry holds exactly the fourteen compact tools so far (#672 to #705)', () => {
+  assert.deepStrictEqual(COMPACT_TOOLS.map((t) => t.name), ['get_context', 'list_entities', 'search_transactions', 'summarize_transactions', 'list_budget_months', 'run_query', 'manage_transactions', 'manage_accounts', 'manage_categories', 'manage_payees', 'manage_rules', 'manage_schedules', 'manage_budget_months', 'manage_budget_files', 'manage_dashboards']);
 });
 
 await check('src/compact/ never imports the adapter or @actual-app/api, and never calls .call(', () => {
@@ -666,6 +683,62 @@ await check('NEGATIVE: the metadata guard names a compact tool with no title, no
   const problems = compactMetadataProblems([spec]);
   assert.ok(problems.some((p) => /no title/.test(p) && p.includes(spec.name)), problems.join('; '));
   assert.ok(problems.some((p) => /no "Returns" sentence/.test(p)), problems.join('; '));
+});
+
+// ---- #745: the dedupe of a re-run custom issue is by path AND check instance or message ----
+
+// Two actions name `v` with different schemas, so the flat shape widens it to z.any() and reports
+// nothing; only the re-run of the chosen action's own schema raises the refinements.
+const refinedSpec = (second) => ({
+  name: 'actual_fixture_refined',
+  description: 'Fixture.',
+  actions: new Map([
+    ['a', { legacy: LIST, fields: z.object({ v: z.string().refine((x) => x.length > 3, 'too short').refine((x) => x.includes('x'), second) }) }],
+    ['b', { legacy: LIST, fields: z.object({ v: z.number() }) }],
+  ]),
+});
+const refinedIssues = async (second) => {
+  const t = buildCompactTool(refinedSpec(second), { callOperation: async () => undefined });
+  try { await t.call({ action: 'a', v: 'ab' }); } catch (e) { return (e.issues ?? []).map((i) => `${i.path.join('.')}: ${i.message}`); }
+  throw new Error('expected a refusal');
+};
+await check('NEGATIVE: two DIFFERENT refinements on one path both survive the compact re-run', async () => {
+  assert.deepStrictEqual(await refinedIssues('no x'), ['v: too short', 'v: no x']);
+});
+await check('NEGATIVE: the SAME refinement message raised twice on one path is reported once', async () => {
+  assert.deepStrictEqual(await refinedIssues('too short'), ['v: too short']);
+});
+
+// ---- #771: legacy field names in messages become the compact names ----
+const renameSpec = {
+  name: 'fixture_rename',
+  description: 'fixture',
+  selector: 'action',
+  actions: new Map([
+    ['close', { legacy: 'actual_fixture_close', fields: z.object({ id: z.string(), transfer_account_id: z.string().optional() }).strict(), rename: { transfer_account_id: 'transferAccountId' } }],
+    ['plain', { legacy: 'actual_fixture_plain', fields: z.object({ id: z.string() }).strict() }],
+  ]),
+};
+await check('#771: a thrown error naming a renamed legacy field is rewritten to the compact field, class kept', async () => {
+  const { NotFoundRefusal } = await import('../../dist/src/lib/errors.js');
+  const err = new NotFoundRefusal('Account', 'a1', 'actual_accounts_list');
+  err.message = 'balance is non-zero: transferAccountId is required, and transferAccountIdx stays';
+  await assert.rejects(
+    () => dispatchCompact({ callOperation: async () => { throw err; } }, renameSpec, { action: 'close', id: 'a1' }),
+    (e) => e === err && e instanceof NotFoundRefusal && e.message === 'balance is non-zero: transfer_account_id is required, and transferAccountIdx stays',
+  );
+});
+await check('#771: a returned error is rewritten, a data field naming the legacy field is not', async () => {
+  const out = await dispatchCompact(
+    { callOperation: async () => ({ result: { error: 'needs transferAccountId', name: 'transferAccountId' } }) },
+    renameSpec, { action: 'close', id: 'a1' });
+  assert.deepStrictEqual(out, { result: { error: 'needs transfer_account_id', name: 'transferAccountId' } });
+});
+await check('NEGATIVE: an action with no rename leaves the same text unchanged', async () => {
+  const out = await dispatchCompact(
+    { callOperation: async () => ({ error: 'needs transferAccountId' }) },
+    renameSpec, { action: 'plain', id: 'a1' });
+  assert.deepStrictEqual(out, { error: 'needs transferAccountId' });
 });
 
 restore();

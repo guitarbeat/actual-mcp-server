@@ -1,17 +1,20 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
+import { localIsoDate } from '../lib/localDate.js';
 import adapter from '../lib/actual-adapter.js';
+import { CommonSchemas } from '../lib/schemas/common.js';
+import { ON_BUDGET_FILTER, readExcludedOffBudget } from '../lib/offbudget-summary.js';
 
 const InputSchema = z.object({
-  startDate: z.string().optional().describe('Start date in YYYY-MM-DD format (default: first day of current month)'),
-  endDate: z.string().optional().describe('End date in YYYY-MM-DD format (default: today)'),
+  startDate: CommonSchemas.date.optional().describe('Start date in YYYY-MM-DD format (default: first day of current month)'),
+  endDate: CommonSchemas.date.optional().describe('End date in YYYY-MM-DD format (default: today)'),
   accountId: z.string().optional().describe('Optional: Filter by specific account ID'),
   includeIncome: z.boolean().optional().default(false).describe('Optional: Include income categories (default: false, only expenses)'),
 });
 
 const tool: ToolDefinition = {
   name: 'actual_transactions_summary_by_category',
-  description: 'Get spending summary grouped by category using ActualQL aggregation. Returns total amount and transaction count per category for a date range. Perfect for budget analysis and expense tracking. By default excludes income categories (set includeIncome=true to include them).',
+  description: 'Get spending summary grouped by category using ActualQL aggregation. Returns total amount and transaction count per category for a date range. Perfect for budget analysis and expense tracking. By default excludes income categories (set includeIncome=true to include them). Off-budget accounts are left out unless accountId names one; excludedOffBudget (transactionCount, accounts) lists any left out.',
   inputSchema: InputSchema,
   call: async (args: unknown, _meta?: unknown) => {
     const input = InputSchema.parse(args || {});
@@ -21,11 +24,11 @@ const tool: ToolDefinition = {
     // unchanged.
     if (input.accountId) await adapter.resolveFilterId('account', input.accountId);
     
-    // Default to current month if dates not provided
+    // Default to the current month to date, as LOCAL calendar days (localIsoDate says why).
     const today = new Date();
     const firstDayOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-    const startDate = input.startDate || firstDayOfMonth.toISOString().split('T')[0];
-    const endDate = input.endDate || today.toISOString().split('T')[0];
+    const startDate = input.startDate || localIsoDate(firstDayOfMonth);
+    const endDate = input.endDate || localIsoDate(today);
     
     // Build ActualQL query with groupBy and aggregation
     const api = await import('@actual-app/api');
@@ -48,6 +51,12 @@ const tool: ToolDefinition = {
     if (!input.includeIncome) {
       query = query.filter({ 'category.is_income': { $ne: true } });
     }
+
+    // #882: off-budget accounts are left out unless accountId names one (the #881 rule for grouped).
+    // Read what was left out from the query as filtered so far, so another filter's drop is not
+    // reported as an off-budget exclusion.
+    const excludedOffBudget = input.accountId ? undefined : await readExcludedOffBudget(query, (qq) => adapter.runQuery(qq));
+    if (!input.accountId) query = query.filter(ON_BUDGET_FILTER);
     
     // Group by category and calculate sum
     query = query
@@ -73,6 +82,7 @@ const tool: ToolDefinition = {
           startDate,
           endDate,
         },
+        ...(excludedOffBudget ? { excludedOffBudget } : {}),
       };
     }
     
@@ -93,6 +103,7 @@ const tool: ToolDefinition = {
         startDate,
         endDate,
       },
+      ...(excludedOffBudget ? { excludedOffBudget } : {}),
     };
   },
 };

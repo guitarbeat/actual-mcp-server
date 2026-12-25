@@ -23,7 +23,7 @@
  *   MCP_AUTH_TOKEN        Bearer token override
  *   MCP_TEST_LEVEL        Test level override
  *   ACTUAL_SERVER_URL     Actual Budget server URL (shown in cleanup prompt)
- *   EXPECTED_TOOL_COUNT   Expected number of MCP tools (default: 85)
+ *   EXPECTED_TOOL_COUNT   Expected number of MCP tools (default: 100)
  */
 
 import path from 'node:path';
@@ -41,6 +41,8 @@ import { sanityTests } from './tests/sanity.js';
 import { smokeTests } from './tests/smoke.js';
 import { accountTests } from './tests/account.js';
 import { notesTests } from './tests/notes.js';
+import { categoryAutomationsTests, setAutomationsTests } from './tests/category_automations.js';
+import { budgetTemplatesTests } from './tests/budget_templates.js';
 import { extendedTests, fullTests } from './tests/advanced.js';
 import { roundtripTests } from './tests/roundtrip.js';
 import { cleanupMcpTestAccounts } from './cleanup.js';
@@ -212,6 +214,18 @@ export async function run() {
     await notesTests(client, context);
     guard.setLastCompleted('notesTests');
 
+    // #840: experimental feature budget_automations; skips with one line when it is not published.
+    await categoryAutomationsTests(client, context);
+    guard.setLastCompleted('categoryAutomationsTests');
+
+    // #842: experimental automations save; negatives only, skips with one line when not published.
+    await setAutomationsTests(client);
+    guard.setLastCompleted('setAutomationsTests');
+
+    // #841: experimental template actions; negatives only, skips with one line when not published.
+    await budgetTemplatesTests(client, context);
+    guard.setLastCompleted('budgetTemplatesTests');
+
     if (level === "extended") {
       await extendedTests(client, context);
       guard.setLastCompleted('extendedTests');
@@ -220,11 +234,11 @@ export async function run() {
       guard.setLastCompleted('extendedTests');
       await fullTests(client, context, testOpts);
       guard.setLastCompleted('fullTests');
-      // #332/#334: LAST, and only at `full`. manage_budget_files import LOADS the
-      // imported budget, so anything running after it would silently target the
-      // imported copy. The module switches back before returning, but running it
-      // last is the primary defence and the switch-back is the backstop. Its own
-      // destructive half additionally gates on MCP_TEST_BUDGET_SYNC_ID.
+      // #332/#334: LAST, and only at `full`. manage_budget_files import closes the open
+      // budget for every session while it runs and leaves a server budget file nothing
+      // here can delete. It does NOT move the session (#687); running it last keeps the
+      // reload out of the other modules. Its own destructive half additionally gates on
+      // MCP_TEST_BUDGET_SYNC_ID.
       await roundtripTests(client, context);
       guard.setLastCompleted('roundtripTests');
     }

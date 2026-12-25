@@ -10,17 +10,19 @@
 #       - actual-mcp-server-backend  port 3600  OIDC/Casdoor  (LibreChat, LobeChat)
 #       - actual-mcp-bearer-backend  port 3601  Bearer token  (automated tests)
 #     Both defined in: actual-mcp-server/docker-compose-local-build.yaml
-#   • LibreChat       (LibreChat/docker-compose.yml)
-#   • LobeChat        (lobechatAI/docker-compose.yml)
+#   • LibreChat and LobeChat (LibreChat/docker-compose.yml, lobechatAI/docker-compose.yml):
+#     ONLY with --with-chat-clients. Without the flag this script neither pulls,
+#     starts nor recreates them: a gate run on 2026-11-24 brought both stacks back
+#     up after they had been stopped on purpose.
 #
 # This script does NOT perform first-time installation. It simply keeps
 # everything up to date and verifies the MCP server is working correctly:
 #
 #   1. Sync latest dev code → docker build folder & rebuild MCP image
-#   2. Pull latest upstream images (actual-budget, librechat, lobechat)
+#   2. Pull latest upstream images (actual-budget; librechat and lobechat only with --with-chat-clients)
 #   3. Recreate BOTH MCP containers (OIDC:3600 + Bearer:3601)
-#   4. Independently restart LibreChat        (picks up new image if any)
-#   5. Independently restart LobeChat         (picks up new image if any)
+#   4. (--with-chat-clients only) Restart LibreChat   (picks up new image if any)
+#   5. (--with-chat-clients only) Restart LobeChat    (picks up new image if any)
 #   6. Wait for actual-mcp-bearer-backend (port 3601) to become healthy
 #   7. Run the integration suite over HTTP against the bearer instance (port 3601)
 #   8. Run the SAME integration suite over stdio (#280: real parity, not a smoke)
@@ -36,10 +38,12 @@
 #     $DOCKER_DIR/lobechatAI/                        ← LobeChat config files
 #
 # Usage:
-#   bash scripts/deploy-and-test.sh [TEST_LEVEL] [--bank-sync]
+#   bash scripts/deploy-and-test.sh [TEST_LEVEL] [--bank-sync] [--with-chat-clients]
 #   TEST_LEVEL: sanity | smoke | normal | extended | full (default: full)
 #   --bank-sync: opt-in flag to include per-account bank sync tests (GoCardless/SimpleFIN)
 #                Skipped by default. Also honoured via MCP_TEST_BANK_SYNC=true env var.
+#   --with-chat-clients: also pull and recreate LibreChat and LobeChat (steps 4 and 5).
+#                Off by default. Also honoured via DEPLOY_CHAT_CLIENTS=true env var.
 
 set -euo pipefail
 
@@ -66,15 +70,20 @@ STDIO_CONTAINER="actual-mcp-bearer-backend"   # container the stdio smoke execs 
 # Parse positional + flag args
 TEST_LEVEL="full"
 BANK_SYNC_FLAG=""   # empty = disabled
+CHAT_CLIENTS_FLAG=""   # empty = LibreChat and LobeChat are left exactly as they are
 for arg in "$@"; do
   case "$arg" in
     --bank-sync) BANK_SYNC_FLAG="true" ;;
+    --with-chat-clients) CHAT_CLIENTS_FLAG="true" ;;
     *)           TEST_LEVEL="$arg"    ;;
   esac
 done
 # Also honour the environment variable
 if [ "${MCP_TEST_BANK_SYNC:-}" = "true" ]; then
   BANK_SYNC_FLAG="true"
+fi
+if [ "${DEPLOY_CHAT_CLIENTS:-}" = "true" ]; then
+  CHAT_CLIENTS_FLAG="true"
 fi
 HEALTH_RETRIES=30          # × 3s = 90s max wait
 # EXPECTED_TOOL_COUNT is computed after Step 6 (#681): it depends on the surface the container publishes.
@@ -139,9 +148,11 @@ pull_image() {
 }
 
 pull_image "actualbudget/actual-server:latest"                      "Actual Budget"
-pull_image "ghcr.io/danny-avila/librechat:latest"                   "LibreChat"
-pull_image "ghcr.io/danny-avila/librechat-rag-api-dev-lite:latest"  "LibreChat RAG API"
-pull_image "lobehub/lobe-chat-database:latest"                      "LobeChat"
+if [ "$CHAT_CLIENTS_FLAG" = "true" ]; then
+  pull_image "ghcr.io/danny-avila/librechat:latest"                   "LibreChat"
+  pull_image "ghcr.io/danny-avila/librechat-rag-api-dev-lite:latest"  "LibreChat RAG API"
+  pull_image "lobehub/lobe-chat-database:latest"                      "LobeChat"
+fi
 
 # #618: a pull alone never reached the running Actual server, so it stayed on 26.7.0
 # while the image tag moved to 26.11.0 and every gate tested against the old server.
@@ -167,18 +178,26 @@ ok "actual-mcp-server-backend (OIDC, port 3600) recreated"
 ok "actual-mcp-bearer-backend (Bearer, port 3601) recreated"
 
 # ── 4. Restart LibreChat ────────────────────────────────────────────────────
-info "Step 4/9: Restarting LibreChat (ai-librechat, ai-librechat-rag-api)..."
-docker compose \
-  -f "$DOCKER_DIR/LibreChat/docker-compose.yml" \
-  up -d --force-recreate ai-librechat ai-librechat-rag-api
-ok "LibreChat restarted (mongo/pgvector/meilisearch untouched)"
+if [ "$CHAT_CLIENTS_FLAG" = "true" ]; then
+  info "Step 4/9: Restarting LibreChat (ai-librechat, ai-librechat-rag-api)..."
+  docker compose \
+    -f "$DOCKER_DIR/LibreChat/docker-compose.yml" \
+    up -d --force-recreate ai-librechat ai-librechat-rag-api
+  ok "LibreChat restarted (mongo/pgvector/meilisearch untouched)"
+else
+  info "Step 4/9: LibreChat left untouched (pass --with-chat-clients to restart it)"
+fi
 
 # ── 5. Restart LobeChat ────────────────────────────────────────────────────
-info "Step 5/9: Restarting LobeChat (lobe)..."
-docker compose \
-  -f "$DOCKER_DIR/lobechatAI/docker-compose.yml" \
-  up -d --force-recreate lobe
-ok "LobeChat restarted (postgres/minio/casdoor untouched)"
+if [ "$CHAT_CLIENTS_FLAG" = "true" ]; then
+  info "Step 5/9: Restarting LobeChat (lobe)..."
+  docker compose \
+    -f "$DOCKER_DIR/lobechatAI/docker-compose.yml" \
+    up -d --force-recreate lobe
+  ok "LobeChat restarted (postgres/minio/casdoor untouched)"
+else
+  info "Step 5/9: LobeChat left untouched (pass --with-chat-clients to restart it)"
+fi
 
 # ── 6. Wait for bearer MCP server health ─────────────────────────────────
 info "Step 6/9: Waiting for actual-mcp-bearer-backend (port 3601) to become healthy..."
@@ -226,6 +245,20 @@ fi
 LEGACY_TOOL_COUNT=$(grep -c "^\s*'actual_" "$DEV_DIR/src/actualToolsManager.ts" || true)
 COMPACT_TOOL_COUNT=$(grep -m1 '^export const COMPACT_TOOLS' "$DEV_DIR/src/compact/registry.ts" \
   | sed -E 's/.*= *\[(.*)\].*/\1/' | awk -F',' '{ n = 0; for (i = 1; i <= NF; i++) if ($i ~ /[A-Za-z0-9_]/) n++; print n }')
+# #840: a tool gated by MCP_EXPERIMENTAL is registered but published only when its feature is named.
+# A feature gates every tool on its row of src/lib/toolsets.ts EXPERIMENTAL (#841: budget_automations
+# has three); subtract that many when the server does NOT name the feature, counting the row rather
+# than assuming one. Counting an unpublished tool would fail a correct server.
+# The server trims each name, so spaces around a comma must not change the count here.
+EXPERIMENTAL_ENV="$(container_env MCP_EXPERIMENTAL | tr -d ' ')"
+case ",$EXPERIMENTAL_ENV," in
+  *,budget_automations,*) ;;
+  *)
+    BUDGET_AUTOMATIONS_TOOLS=$(grep -m1 '^  budget_automations:' "$DEV_DIR/src/lib/toolsets.ts" | grep -o "'actual_[a-z_]*'" | wc -l | tr -d ' ')
+    case "$BUDGET_AUTOMATIONS_TOOLS" in ''|0|*[!0-9]*) err "could not count the budget_automations tools in src/lib/toolsets.ts (got '$BUDGET_AUTOMATIONS_TOOLS')"; exit 1 ;; esac
+    LEGACY_TOOL_COUNT=$((LEGACY_TOOL_COUNT - BUDGET_AUTOMATIONS_TOOLS))
+    ;;
+esac
 case "$LEGACY_TOOL_COUNT" in ''|0|*[!0-9]*) err "could not count legacy tools in src/actualToolsManager.ts (got '$LEGACY_TOOL_COUNT')"; exit 1 ;; esac
 case "$COMPACT_TOOL_COUNT" in ''|0|*[!0-9]*) err "could not count COMPACT_TOOLS in src/compact/registry.ts (got '$COMPACT_TOOL_COUNT')"; exit 1 ;; esac
 case "$TOOL_SURFACE" in
@@ -323,9 +356,13 @@ case "$TEST_LEVEL" in
     info "  Refreshing the test budget's server snapshot (#595)..."
     # Every sync id the OIDC instance serves: the refresh refuses to write to any of them.
     # An unreadable OIDC container fails the run: an empty list would silently disable exit 3.
-    # Filtered inside the container, so its other secrets never reach this shell.
-    if ! OIDC_ENV=$(docker exec actual-mcp-server-backend sh -c \
-        "printenv | grep -E '^(ACTUAL_BUDGET_SYNC_ID|BUDGET_[0-9]+_SYNC_ID)=' || true"); then
+    # Read from the container's CONFIG (docker inspect), not from a shell inside it: the
+    # OIDC instance cannot start while its identity provider is down (it restart-loops,
+    # and `docker exec` then fails), yet its configured budgets are what must be protected.
+    # The grep is in the same pipeline, so its other secrets are never stored in this shell;
+    # pipefail makes a missing container fail the run.
+    if ! OIDC_ENV=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' actual-mcp-server-backend \
+        | { grep -E '^(ACTUAL_BUDGET_SYNC_ID|BUDGET_[0-9]+_SYNC_ID)=' || true; }); then
       err "cannot read actual-mcp-server-backend's environment; test budget refresh not run"
       exit 1
     fi

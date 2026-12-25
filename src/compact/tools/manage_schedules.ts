@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CommonSchemas } from '../../lib/schemas/common.js';
+import { DATE_PATTERN } from '../../lib/constants.js';
 import { RecurConfigSchema } from '../../lib/schemas/recur.js';
 import { ScheduleAmountSchema, amountOpMismatch, ISBETWEEN_NEEDS_RANGE } from '../../lib/schemas/schedule-amount.js';
 import { asFields, atLeastOne, issue, needs, strict } from '../refine.js';
@@ -33,7 +34,7 @@ const amount = z
 const amountOp = z.enum(['is', 'isapprox', 'isbetween']).optional().describe('How to match the amount; default is on create.');
 const date = z.any().meta({
   type: ['string', 'object'],
-  description: 'One-off "YYYY-MM-DD", or a recurrence {frequency daily|weekly|monthly|yearly, start, endMode?, interval?, patterns?, skipWeekend?, weekendSolveMode?, endOccurrences?, endDate?}.',
+  description: 'One-off "YYYY-MM-DD", or a recurrence {frequency daily|weekly|monthly|yearly, start, endMode never|after_n_occurrences|on_date, interval, patterns [{type day|SU|MO|TU|WE|TH|FR|SA, value}] (monthly only), skipWeekend, weekendSolveMode before|after, endOccurrences, endDate}. after_n_occurrences needs endOccurrences; on_date needs endDate, not before start.',
 });
 const postsTransaction = z.boolean().optional().describe('Auto-post a transaction on each occurrence; default false on create.');
 const resetNextDate = z.boolean().optional().describe('Recalculate next_date; set true when changing date.');
@@ -58,7 +59,10 @@ const checkUnions = (ctx: z.RefinementCtx, v: V): void => {
   }
   if (v.date !== undefined && v.date !== null) {
     if (typeof v.date === 'string') {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(v.date)) issue(ctx, 'date', DATE_SHAPE);
+      // A malformed shape keeps DATE_SHAPE (it names the recurrence alternative); a well shaped
+      // string that is not a real day gets the shared calendar message (#745).
+      const r = CommonSchemas.date.safeParse(v.date);
+      if (!r.success) issue(ctx, 'date', DATE_PATTERN.test(v.date) ? (r.error.issues[0]?.message ?? DATE_SHAPE) : DATE_SHAPE);
     } else if (typeof v.date === 'object' && !Array.isArray(v.date)) {
       const r = RecurConfigSchema.safeParse(v.date);
       if (!r.success) {
@@ -118,7 +122,7 @@ export const manageSchedules: CompactToolSpec = {
   examplePrompt: 'Schedule my $900 rent on the first of every month.',
   description:
     'Create, change or delete schedules (one-off or recurring); pick one `action`. Writes. ' +
-    'To read schedules use list_entities with type schedule; to preview occurrence dates use list_entities with type schedule and schedule_id. Cents are integers, outflows negative. Other fields are refused. ' +
+    'To read schedules use list_entities with type schedule; to preview occurrence dates use list_entities with type schedule and schedule_id. Cents are integers, outflows negative. An unknown account or payee id is refused. Other fields are refused. ' +
     'create: date; optional name, payee, account, amount, amount_op, posts_transaction. amount_op isbetween needs amount {num1, num2}; an object amount needs isbetween. ' +
     'update: id and at least one of name, payee, account (null clears), amount, amount_op, date, posts_transaction, reset_next_date; unsent fields stay; a new date replaces the stored recurrence; completed and next_date cannot be set. ' +
     'delete: id; DESTRUCTIVE, cannot be undone; removes the schedule and the rule that drives it; transactions it already created stay; an unknown id is refused. ' +

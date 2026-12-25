@@ -67,6 +67,16 @@ await check('create forwards exactly the given fields to actual_transactions_cre
   assert.deepStrictEqual(r, { success: true, id: null });
   reply = (n) => ({ from: n });
 });
+await check('#793: create forwards a payee id unchanged and a transfer payee refusal names the compact transfer action', async () => {
+  const XFER = '523e4567-e89b-42d3-a456-426614174004';
+  reply = () => ({ success: false, id: null, error: `Payee "${XFER}" is the transfer payee of an account. To move money between accounts use actual_transfers_create; for an ordinary payment pass another payee.` });
+  const r = await run({ action: 'create', account: A, date: '2026-11-13', amount: -4202, payee: XFER });
+  assert.deepStrictEqual(seen, [{ n: 'actual_transactions_create', a: { account: A, date: '2026-11-13', amount: -4202, payee: XFER } }]);
+  assert.strictEqual(r.success, false);
+  assert.ok(r.error.includes('manage_transactions with action transfer'), r.error);
+  assert.ok(!r.error.includes('actual_transfers_create'), r.error);
+  reply = (n) => ({ from: n });
+});
 await check('create forwards the optional fields, including a split', () =>
   expectCall({ action: 'create', account: A, date: '2026-11-13', amount: -1000, payee_name: 'Shop', cleared: false, imported_id: 'i1', subtransactions: [{ amount: -400 }, { amount: -600 }] },
     'actual_transactions_create', { account: A, date: '2026-11-13', amount: -1000, payee_name: 'Shop', cleared: false, imported_id: 'i1', subtransactions: [{ amount: -400 }, { amount: -600 }] }));
@@ -74,9 +84,28 @@ await check('update wraps everything but id under fields', () =>
   expectCall({ action: 'update', id: T1, notes: 'y' }, 'actual_transactions_update', { id: T1, fields: { notes: 'y' } }));
 await check('update with category null forwards null (it clears the field)', () =>
   expectCall({ action: 'update', id: T1, category: null }, 'actual_transactions_update', { id: T1, fields: { category: null } }));
-await check('update accepts a payee name and the update-only keys', () =>
-  expectCall({ action: 'update', id: T1, payee: 'Some Shop', reconciled: true, transfer_id: null, imported_payee: 'SHOP' }, 'actual_transactions_update',
-    { id: T1, fields: { payee: 'Some Shop', reconciled: true, transfer_id: null, imported_payee: 'SHOP' } }));
+await check('update forwards payee_name and the update-only keys', () =>
+  expectCall({ action: 'update', id: T1, payee_name: 'Some Shop', reconciled: true, imported_payee: 'SHOP' }, 'actual_transactions_update',
+    { id: T1, fields: { payee_name: 'Some Shop', reconciled: true, imported_payee: 'SHOP' } }));
+// #746: transfer_id: null on a transfer side wrote a SECOND mirror row upstream (duplicated money,
+// reported as success). A transfer link has no safe edit, so the key is not accepted at all.
+// The client sees the manager's formatting of the thrown ZodError, so assert that text.
+const { formatZodError } = await import('../../dist/src/lib/zod-error-format.js');
+const clientText = async (input) => {
+  seen.length = 0;
+  try { await tool.call(input); } catch (e) { assert.strictEqual(seen.length, 0, 'a refusal must not call anything'); return formatZodError(e, tool.inputSchema); }
+  throw new Error(`expected a refusal for ${JSON.stringify(input)}`);
+};
+await check('update refuses transfer_id null next to another field (#746)', async () =>
+  assert.match(await clientText({ action: 'update', id: T1, transfer_id: null, notes: 'x' }), /unexpected field\(s\): transfer_id/));
+await check('update refuses a string transfer_id next to another field (#746)', async () =>
+  assert.match(await clientText({ action: 'update', id: T1, transfer_id: T2, notes: 'x' }), /unexpected field\(s\): transfer_id/));
+await check('update with only transfer_id also names the missing field (#746)', async () =>
+  assert.match(await clientText({ action: 'update', id: T1, transfer_id: null }), /unexpected field\(s\): transfer_id, id: update needs at least one field to change besides id/));
+await check('update forwards a payee id unchanged', () =>
+  expectCall({ action: 'update', id: T1, payee: A }, 'actual_transactions_update', { id: T1, fields: { payee: A } }));
+await check('update still forwards a payee name in payee (the adapter refuses it, #743)', () =>
+  expectCall({ action: 'update', id: T1, payee: 'Some Shop' }, 'actual_transactions_update', { id: T1, fields: { payee: 'Some Shop' } }));
 await check('update_batch forwards the updates unchanged and returns the BatchResult unchanged', async () => {
   const batch = { succeeded: [{ id: T1 }], failed: [], total: 1, successCount: 1, failureCount: 0 };
   reply = () => batch;
@@ -89,6 +118,108 @@ await check('delete forwards id', () => expectCall({ action: 'delete', id: T1 },
 await check('import renames account_id to accountId and keeps the loose rows', () =>
   expectCall({ action: 'import', account_id: A, txs: [{ date: '2026-11-13', amount: -500, imported_id: 'imp-1' }] },
     'actual_transactions_import', { accountId: A, txs: [{ date: '2026-11-13', amount: -500, imported_id: 'imp-1' }] }));
+const IMPORT_ROW_KEYS = ['date', 'amount', 'payee', 'payee_name', 'imported_payee', 'category', 'notes', 'cleared', 'imported_id', 'account', 'subtransactions', 'transfer_id', 'reconciled'];
+await check('import refuses an unknown row key by name and calls nothing (#749)', async () => {
+  const text = await clientText({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100, bogus: 1 }] });
+  assert.match(text, /txs\.0: Unrecognized key: "bogus"/);
+  assert.ok(!text.includes('does not exist on table'), text);
+});
+await check('import names every unknown key of a row in the plural wording (#749)', async () =>
+  assert.match(await clientText({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100 }, { date: '2018-05-01', amount: -100, a: 1, b: 2 }] }), /txs\.1: Unrecognized keys: "a", "b"/));
+await check('import refuses an internal column such as tombstone (#749)', async () =>
+  assert.match(await clientText({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100, tombstone: 1 }] }), /txs\.0: Unrecognized key: "tombstone"/));
+await check('import with a good row then a bad row calls nothing (#749)', () =>
+  refused({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100 }, { date: '2018-05-01', amount: -100, bogus: 1 }] }, /Unrecognized key: "bogus"/));
+await check('import forwards a row with all thirteen documented keys intact (#749)', async () => {
+  const row = { date: '2018-05-01', amount: -100, payee: A, payee_name: 'P', imported_payee: 'IP', category: B, notes: 'n', cleared: true, imported_id: 'i', account: A, subtransactions: [{ amount: -100 }], transfer_id: 't', reconciled: false };
+  assert.deepStrictEqual(Object.keys(row).sort(), [...IMPORT_ROW_KEYS].sort());
+  await expectCall({ action: 'import', account_id: A, txs: [row] }, 'actual_transactions_import', { accountId: A, txs: [row] });
+});
+await check('import refuses an unknown split child key by name and calls nothing (#749)', async () => {
+  const text = await clientText({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100, subtransactions: [{ amount: -60 }, { amount: -40, bogus: 1 }] }] });
+  assert.match(text, /txs\.0\.subtransactions\.1: Unrecognized key: "bogus"/);
+  assert.ok(!text.includes('does not exist on table'), text);
+});
+await check('import refuses a fractional split child amount and calls nothing (#749)', async () => {
+  const text = await clientText({ action: 'import', account_id: A, txs: [{ date: '2018-05-01', amount: -100, subtransactions: [{ amount: -0.5 }] }] });
+  assert.match(text, /Amount must be an integer \(cents\)/);
+});
+await check('import forwards split children with every known child key, and a child without amount (#749)', async () => {
+  const row = { date: '2018-05-01', amount: -100, subtransactions: [{ amount: -60, category: B, notes: 'n', payee: A }, { notes: 'no amount' }] };
+  await expectCall({ action: 'import', account_id: A, txs: [row] }, 'actual_transactions_import', { accountId: A, txs: [row] });
+});
+const { TX_UPDATE_NOT_NULL_KEYS } = await import('../../dist/src/lib/schemas/common.js');
+const nonNullValue = { account: A, date: '2026-11-13', amount: -100 };
+const legacyUpdate = (await import('../../dist/src/tools/transactions_update.js')).default;
+const legacyBatch = (await import('../../dist/src/tools/transactions_update_batch.js')).default;
+await check('TX_UPDATE_NOT_NULL_KEYS is exactly account, date, amount (#814)', () =>
+  assert.deepStrictEqual([...TX_UPDATE_NOT_NULL_KEYS], ['account', 'date', 'amount']));
+for (const key of TX_UPDATE_NOT_NULL_KEYS) {
+  await check(`compact update refuses ${key}: null by name, calls nothing, and a value for ${key} still forwards (#814)`, async () => {
+    assert.match(await clientText({ action: 'update', id: T1, notes: 'x', [key]: null }), new RegExp(`${key}: cannot be null; omit it to leave it unchanged`));
+    await expectCall({ action: 'update', id: T1, notes: 'x', [key]: nonNullValue[key] }, 'actual_transactions_update', { id: T1, fields: { notes: 'x', [key]: nonNullValue[key] } });
+  });
+  await check(`compact update_batch refuses ${key}: null at the item and calls nothing, even beside a valid item (#814)`, async () => {
+    const text = await clientText({ action: 'update_batch', updates: [{ id: T1, fields: { notes: 'x' } }, { id: T2, fields: { [key]: null } }] });
+    assert.match(text, new RegExp(`updates\\.1.*fields\\.${key}.*received null`));
+  });
+  await check(`legacy update and update_batch refuse ${key}: null and name the key (#814)`, () => {
+    const u = legacyUpdate.inputSchema.safeParse({ id: T1, fields: { [key]: null } });
+    assert.strictEqual(u.success, false);
+    assert.ok(u.error.issues.some((i) => i.path.join('.') === `fields.${key}` && /received null/.test(i.message)), JSON.stringify(u.error.issues));
+    const b = legacyBatch.inputSchema.safeParse({ updates: [{ id: T1, fields: { [key]: null } }] });
+    assert.strictEqual(b.success, false);
+    assert.ok(b.error.issues.some((i) => i.path.join('.') === `updates.0.fields.${key}` && /received null/.test(i.message)), JSON.stringify(b.error.issues));
+    assert.strictEqual(legacyUpdate.inputSchema.safeParse({ id: T1, fields: { [key]: nonNullValue[key] } }).success, true);
+  });
+}
+await check('null still clears payee, category and notes in update and update_batch (#814)', async () => {
+  await expectCall({ action: 'update', id: T1, payee: null, category: null, notes: null }, 'actual_transactions_update', { id: T1, fields: { payee: null, category: null, notes: null } });
+  await expectCall({ action: 'update_batch', updates: [{ id: T1, fields: { payee: null, category: null, notes: null } }] }, 'actual_transactions_update_batch', { updates: [{ id: T1, fields: { payee: null, category: null, notes: null } }] });
+  assert.strictEqual(legacyUpdate.inputSchema.safeParse({ id: T1, fields: { payee: null, category: null, notes: null } }).success, true);
+});
+const { hasFieldToChange, TX_UPDATE_NEEDS_A_FIELD } = await import('../../dist/src/lib/schemas/common.js');
+await check('hasFieldToChange: empty, undefined-only, null, value and the except argument (#815)', () => {
+  assert.strictEqual(TX_UPDATE_NEEDS_A_FIELD, 'update needs at least one field to change besides id');
+  assert.strictEqual(hasFieldToChange({}), false);
+  assert.strictEqual(hasFieldToChange({ id: 'x' }), false);
+  assert.strictEqual(hasFieldToChange({ id: 'x', notes: undefined }), false);
+  assert.strictEqual(hasFieldToChange({ id: 'x', notes: null }), true);
+  assert.strictEqual(hasFieldToChange({ id: 'x', notes: 'n' }), true);
+  assert.strictEqual(hasFieldToChange({ id: 'x', notes: 'n' }, 'notes'), true);
+  assert.strictEqual(hasFieldToChange({ notes: 'n' }, 'notes'), false);
+  assert.strictEqual(hasFieldToChange({ id: 'x' }, ''), true);
+  assert.strictEqual(hasFieldToChange({ notes: undefined }, ''), false);
+});
+await check('compact update_batch refuses an item with no field, naming the item, and calls nothing (#815)', async () => {
+  const text = await clientText({ action: 'update_batch', updates: [{ id: T1, fields: { notes: 'x' } }, { id: T2, fields: {} }] });
+  assert.match(text, /updates\.1.*fields.*update needs at least one field to change besides id/);
+  assert.match(await clientText({ action: 'update_batch', updates: [{ id: T1, fields: {} }] }), /update needs at least one field to change besides id/);
+});
+await check('compact update_batch: a valid item alone forwards, and payee: null counts as a change (#815)', async () => {
+  await expectCall({ action: 'update_batch', updates: [{ id: T1, fields: { payee: null } }] }, 'actual_transactions_update_batch', { updates: [{ id: T1, fields: { payee: null } }] });
+});
+await check('compact update keeps its message and its path id (#815)', async () => {
+  assert.match(await clientText({ action: 'update', id: T1 }), /id: update needs at least one field to change besides id/);
+});
+await check('legacy update and update_batch refuse empty fields and an unknown key, naming it (#815)', () => {
+  const msgs = (r) => r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+  let r = legacyUpdate.inputSchema.safeParse({ id: T1, fields: {} });
+  assert.strictEqual(r.success, false);
+  assert.deepStrictEqual(msgs(r), ['fields: update needs at least one field to change besides id']);
+  r = legacyUpdate.inputSchema.safeParse({ id: T1, fields: { notes: undefined } });
+  assert.strictEqual(r.success, false);
+  r = legacyBatch.inputSchema.safeParse({ updates: [{ id: T1, fields: {} }] });
+  assert.deepStrictEqual(msgs(r), ['updates.0.fields: update needs at least one field to change besides id']);
+  r = legacyBatch.inputSchema.safeParse({ updates: [{ id: T1, fields: { bogus: 1 } }] });
+  assert.strictEqual(r.success, false);
+  assert.ok(msgs(r).some((m) => /bogus/.test(m)), JSON.stringify(msgs(r)));
+  for (const key of ['subtransactions', 'imported_id', 'reconciled', 'transfer_id']) {
+    assert.strictEqual(legacyBatch.inputSchema.safeParse({ updates: [{ id: T1, fields: { notes: 'x', [key]: key === 'subtransactions' ? [] : 'x' } }] }).success, false, key);
+  }
+  assert.strictEqual(legacyBatch.inputSchema.safeParse({ updates: [{ id: T1, fields: { payee: null } }] }).success, true);
+  assert.strictEqual(legacyUpdate.inputSchema.safeParse({ id: T1, fields: { payee: null } }).success, true);
+});
 await check('merge forwards ids and returns the legacy value unchanged', async () => {
   const merged = { result: { success: true, keptId: T1, deletedId: T2 } };
   reply = () => merged;
@@ -278,5 +409,8 @@ await check('compactLegacyNames covers the seven targets, all write-capable', ()
   for (const n of compactLegacyNames(spec)) assert.ok(WRITE_CAPABLE.has(n), n);
 });
 
+await check('#702: the notes field says a "#word" in notes tags the transaction', () => {
+  assert.ok(z.toJSONSchema(tool.inputSchema).properties.notes.description.includes('#'));
+});
 console.log(`\n[compact-manage-transactions] Results: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

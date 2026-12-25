@@ -105,6 +105,7 @@ for (const [label, env] of CONFIGS) {
     const caps = res.get(1).result.capabilities;
     assert.strictEqual(typeof caps.prompts, 'object', JSON.stringify(caps));
     assert.ok(caps.prompts !== null);
+    assert.strictEqual(typeof caps.completions, 'object', JSON.stringify(caps));
   });
   await check(`${label}: prompts/list follows the surface (legacy offers none, compact offers the read prompts)`, async () => {
     const res = await stdioSession(env, [INIT, INITIALIZED, LIST]);
@@ -123,7 +124,7 @@ await check('prompts/get of an unknown name is -32602 "Unknown prompt: no_such_p
   const err = res.get(3).error;
   assert.ok(err, JSON.stringify(res.get(3)));
   assert.strictEqual(err.code, -32602);
-  assert.strictEqual(err.message, 'MCP error -32602: Unknown prompt: no_such_prompt');
+  assert.strictEqual(err.message, 'Unknown prompt: no_such_prompt', 'one prefix is added by the client, none on the wire (#772)');
 });
 
 console.log(`\n[prompts-entrypoint] Results: ${passed} passed, ${failed} failed`);

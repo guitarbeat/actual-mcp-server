@@ -106,8 +106,9 @@ await check('published schema: no oneOf/anyOf, no outputSchema, every property d
   for (const [k, v] of Object.entries(js.properties)) if (k !== 'topic') assert.ok(v.description, `${k} has no description`);
   assert.ok(js.properties.topic.enum.includes('structure') && !js.required);
 });
-await check('description states read-only, a Returns sentence, every topic and the sibling tool', () => {
-  for (const w of ['Read-only', 'Returns', 'structure', 'server', 'version', 'preferences', 'list_entities']) assert.ok(spec.description.includes(w), w);
+await check('description states no Read-only restatement, a Returns sentence, every topic and the sibling tool', () => {
+  for (const w of ['Returns', 'structure', 'server', 'version', 'preferences', 'list_entities']) assert.ok(spec.description.includes(w), w);
+  assert.ok(!spec.description.includes('Read-only'), 'the readOnlyHint annotation is not restated (#713)');
   assert.ok(!/actual_/.test(spec.description), 'no legacy name in the description');
 });
 await check('annotations: read-only and no target is write-capable', () => {
@@ -135,7 +136,13 @@ await check('publication: compact surface publishes both tools, including under 
   assert.deepStrictEqual([...ro.published], ['get_context', 'list_entities', 'search_transactions', 'summarize_transactions', 'list_budget_months', 'run_query']);  // manage_transactions writes, so read-only hides it (#675)
   const legacy = resolvePublishedToolNames(names, { toolsets: 'all', tools: '', readOnly: false, surface: 'legacy' }, meta);
   assert.ok(!legacy.published.includes('get_context'), 'hidden on the legacy surface');
-  assert.strictEqual(legacy.published.length, 85);
+  assert.strictEqual(legacy.published.length, 96);
+});
+
+await check('#758: the server and preferences topics describe what they return', () => {
+  const d = spec.description;
+  for (const w of ['transport', 'runtime (Node.js, platform, arch)', 'declared and resolved SDK and Actual API versions', 'tools { total published, registered, policy }', 'preferences: { preferences, keys, count, message }']) assert.ok(d.includes(w), w);
+  assert.ok(!d.includes('tool count and uptime, no other fields'), 'the short server clause is gone');
 });
 
 console.log(`\n[compact-get-context] Results: ${passed} passed, ${failed} failed`);

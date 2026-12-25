@@ -32,6 +32,17 @@ console.log('Running generated tools smoke tests');
   apiDefault.deleteSchedule = async () => {};
   apiDefault.deletePayee = async () => {};
   apiDefault.getTags = async () => [{ id: '00000000-0000-0000-0000-0000000000aa', tag: 'groceries' }];
+  apiDefault.getDashboardPages = async () => [{ id: '00000000-0000-4000-8000-0000000000d1', name: 'Main', sort_order: 16384, tombstone: false }, { id: '00000000-0000-4000-8000-0000000000d3', name: 'Second', sort_order: 32768, tombstone: false }];
+  apiDefault.getDashboardWidgets = async () => [{ id: '00000000-0000-4000-8000-0000000000d5', type: 'net-worth-card', dashboard_page_id: '00000000-0000-4000-8000-0000000000d1', x: 0, y: 0, width: 4, height: 2, meta: {}, tombstone: false }];
+  apiDefault.addDashboardWidget = async () => {};
+  apiDefault.updateDashboardWidget = async () => {};
+  apiDefault.removeDashboardWidget = async () => {};
+  apiDefault.copyDashboardWidget = async () => {};
+  apiDefault.updateDashboard = async () => {};
+  apiDefault.createDashboardPage = async () => '00000000-0000-4000-8000-0000000000d2';
+  apiDefault.renameDashboardPage = async () => {};
+  apiDefault.deleteDashboardPage = async () => {};
+  apiDefault.resetDashboard = async () => {};
   // #429 account groups
   apiDefault.getAccountGroups = async () => [{ id: '00000000-0000-0000-0000-0000000000bb', name: 'Savings', sort_order: 0 }];
   apiDefault.createAccountGroup = async () => '00000000-0000-0000-0000-0000000000bb';
@@ -76,7 +87,7 @@ console.log('Running generated tools smoke tests');
     createCategoryGroup: 'grp-new',
     deleteCategoryGroup: null,
     updateCategoryGroup: null,
-    getPayees: [{ id: 'p1', name: 'Kroger' }],
+    getPayees: [{ id: 'p1', name: 'Kroger' }, { id: '40000000-0000-4000-8000-000000000001', name: 'Rules Payee' }], // #818: the payee_rules_get fixture id must exist, an unknown payee is refused
     getCommonPayees: [{ id: 'p1', name: 'Kroger' }],
     getPayeeRules: [{ id: '30000000-0000-4000-8000-000000000001', conditions: [] }],
     createPayee: 'p-new',
@@ -126,7 +137,7 @@ console.log('Running generated tools smoke tests');
     },
     createAccount: 'acct-new',
     updateAccount: null,
-    deleteAccount: null,
+    deleteAccount: { detachedTransfers: 0 },
     // #371: closeAccount reports WHICH outcome happened; a bare null would make the tool
     // dereference `.name` on nothing.
     closeAccount: { outcome: 'closed', name: 'Cash' },
@@ -157,6 +168,17 @@ console.log('Running generated tools smoke tests');
     getScheduleDates: { schedule_id: '00000000-0000-0000-0000-000000000099', name: 'Rent', dates: ['2026-04-01'], count: 1, truncated: false },
     createTransfer: { success: true, from_id: '00000000-0000-0000-0000-000000000003', to_id: null },
     getTags: [{ id: '00000000-0000-0000-0000-0000000000aa', tag: 'groceries' }],
+    getDashboardPages: [{ id: '00000000-0000-4000-8000-0000000000d1', name: 'Main', sort_order: 16384 }],
+    getDashboardWidgets: [{ id: '00000000-0000-4000-8000-0000000000d5', type: 'net-worth-card', dashboard_page_id: '00000000-0000-4000-8000-0000000000d1', x: 0, y: 0, width: 4, height: 2, meta: {} }],
+    addDashboardWidget: '00000000-0000-4000-8000-0000000000d6',
+    updateDashboardWidget: undefined,
+    removeDashboardWidget: undefined,
+    copyDashboardWidget: undefined,
+    updateDashboardLayout: undefined,
+    createDashboardPage: '00000000-0000-4000-8000-0000000000d2',
+    renameDashboardPage: undefined,
+    deleteDashboardPage: undefined,
+    resetDashboardPage: undefined,
     getAccountGroups: [{ id: '00000000-0000-0000-0000-0000000000bb', name: 'Savings', sort_order: 0 }],
     createAccountGroup: '00000000-0000-0000-0000-0000000000bb',
     updateAccountGroup: undefined,
@@ -165,6 +187,12 @@ console.log('Running generated tools smoke tests');
     updateTag: null,
     deleteTag: null,
     getNote: { id: '00000000-0000-0000-0000-0000000000ab', note: 'hi' },
+    // experimental budget_automations read (#840): a note-managed category with one directive line
+    getCategoryAutomations: { categoryId: '00000000-0000-4000-8000-000000000001', source: 'notes', noteDirectives: ['#template 50'], cleanup: [] },
+    // experimental budget_automations writes (#841)
+    applyBudgetTemplates: { month: '2026-01', verified: true, changes: [] },
+    runBudgetCleanup: { month: '2026-01', verified: true, changes: [] },
+    setCategoryAutomations: { categoryId: '00000000-0000-4000-8000-000000000001', source: 'ui', automations: [], errors: [], cleanup: [], verified: true },
     updateNote: null,
     // #332/#333/#334: export returns a non-empty zip buffer (the tool rejects an
     // empty one), import returns the new budget id, preferences a synced-prefs map.
@@ -251,12 +279,12 @@ console.log('Running generated tools smoke tests');
   if (name.includes('payees_update')) inputExample.id = '00000000-0000-0000-0000-000000000001', inputExample.fields = { name: 'Updated' };
   if (name.includes('payees_merge')) inputExample.targetId = '11111111-1111-4111-8111-111111111111', inputExample.mergeIds = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
   if (name.includes('payee_rules_get')) inputExample.payeeId = '40000000-0000-4000-8000-000000000001';
-  if (name.includes('rules_create') && !name.includes('or_update') && !name.includes('batch')) inputExample.conditions = [{ field: 'description', op: 'contains', value: 'test' }], inputExample.actions = [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }];
+  if (name.includes('rules_create') && !name.includes('or_update') && !name.includes('batch')) inputExample.conditions = [{ field: 'notes', op: 'contains', value: 'test' }], inputExample.actions = [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }];
   // #485: rules_create_batch takes an array of rules (the plain rules_create example above must not match it).
-  if (name.includes('rules_create_batch')) inputExample.rules = [{ conditions: [{ field: 'description', op: 'contains', value: 'test' }], actions: [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }] }];
-  if (name.includes('rules_create_or_update')) inputExample.conditions = [{ field: 'description', op: 'contains', value: 'test' }], inputExample.actions = [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }];
+  if (name.includes('rules_create_batch')) inputExample.rules = [{ conditions: [{ field: 'notes', op: 'contains', value: 'test' }], actions: [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }] }];
+  if (name.includes('rules_create_or_update')) inputExample.conditions = [{ field: 'notes', op: 'contains', value: 'test' }], inputExample.actions = [{ op: 'set', field: 'category', value: '00000000-0000-0000-0000-000000000001' }];
   if (name.includes('rules_delete')) inputExample.id = '30000000-0000-4000-8000-000000000001'; // matches getRules stub: { id: '30000000-0000-4000-8000-000000000001' }
-  if (name.includes('rules_update')) inputExample.id = '30000000-0000-4000-8000-000000000001', inputExample.fields = { conditions: [] };
+  if (name.includes('rules_update')) inputExample.id = '30000000-0000-4000-8000-000000000001', inputExample.fields = { conditions: [{ field: 'notes', op: 'contains', value: 'test' }] };
   if (name.includes('budgets_set_amount')) inputExample.month = '2025-12', inputExample.categoryId = '10000000-0000-4000-8000-000000000001', inputExample.amount = 100;
   if (name.includes('budgets_get_month')) inputExample.month = '2025-12';
   if (name.includes('budget_updates_batch')) inputExample.operations = [{ month: '2025-12', categoryId: '10000000-0000-4000-8000-000000000001', amount: 100 }];
@@ -277,10 +305,23 @@ console.log('Running generated tools smoke tests');
   if (name.includes('schedules_delete')) inputExample.id = '00000000-0000-0000-0000-000000000099';
   if (name.includes('schedules_dates')) inputExample.schedule_id = '00000000-0000-0000-0000-000000000099';
   if (name.includes('transfers_create')) inputExample.from_account = '11111111-1111-1111-1111-111111111111', inputExample.to_account = '22222222-2222-2222-2222-222222222222', inputExample.amount = 5000, inputExample.date = '2025-01-15';
+  if (name.includes('dashboard_widgets_list')) inputExample.page_id = '00000000-0000-4000-8000-0000000000d1';
+  if (name.includes('dashboard_pages_create')) inputExample.name = 'Yearly';
+  if (name.includes('dashboard_pages_rename')) inputExample.page_id = '00000000-0000-4000-8000-0000000000d1', inputExample.name = 'Renamed';
+  if (name.includes('dashboard_pages_delete') || name.includes('dashboard_pages_reset')) inputExample.page_id = '00000000-0000-4000-8000-0000000000d3';
+  // #708: the widget id is the one getDashboardWidgets returns, the page the first one
+  if (name.includes('dashboard_widgets_add')) inputExample.page_id = '00000000-0000-4000-8000-0000000000d1', inputExample.widget_type = 'net-worth-card';
+  if (name.includes('dashboard_widgets_update')) inputExample.widget_id = '00000000-0000-4000-8000-0000000000d5', inputExample.meta = { name: 'Net worth' };
+  if (name.includes('dashboard_widgets_remove')) inputExample.widget_id = '00000000-0000-4000-8000-0000000000d5';
+  if (name.includes('dashboard_widgets_copy')) inputExample.widget_id = '00000000-0000-4000-8000-0000000000d5', inputExample.page_id = '00000000-0000-4000-8000-0000000000d3';
+  if (name.includes('dashboard_layout_update')) inputExample.page_id = '00000000-0000-4000-8000-0000000000d1', inputExample.layout = [{ widget_id: '00000000-0000-4000-8000-0000000000d5', x: 4, y: 0, width: 4, height: 2 }];
   if (name.includes('tags_create')) inputExample.tag = 'groceries';
   if (name.includes('tags_update')) inputExample.id = '00000000-0000-0000-0000-0000000000aa', inputExample.tag = 'food';
   if (name.includes('tags_delete')) inputExample.id = '00000000-0000-0000-0000-0000000000aa';
   if (name.includes('notes_get')) inputExample.id = '00000000-0000-0000-0000-0000000000ab';
+  if (name.includes('categories_get_automations')) inputExample.categoryId = '00000000-0000-4000-8000-000000000001';
+  if (name.includes('categories_set_automations')) inputExample.categoryId = '00000000-0000-4000-8000-000000000001', inputExample.automations = [{ type: 'refill' }, { type: 'limit', amount: 20000, period: 'monthly' }];
+  if (name.includes('budgets_apply_templates') || name.includes('budgets_run_cleanup')) inputExample.month = '2026-01';
   // notes_update: use a budget-YYYY-MM id to bypass the entity-lookup guard
   // (the smoke test stubs return empty entity lists, so a UUID would fail the guard)
   if (name.includes('notes_update')) inputExample.id = 'budget-2026-01', inputExample.note = '#template 250';
@@ -482,8 +523,17 @@ console.log('Running generated tools smoke tests');
         if (typeof res?.message !== 'string') shapeErr(`expected message string`);
       }
       // tags_list / payees_common_list: createTool wraps array in { result }
-      if (n === 'tags_list' || n === 'payees_common_list') {
+      if (n === 'tags_list' || n === 'payees_common_list' || n === 'dashboard_pages_list' || n === 'dashboard_widgets_list') {
         if (!Array.isArray(res?.result)) shapeErr(`expected { result: array }`);
+      }
+      // #707: create returns { result: { id, success } }, the other page writers { result: { success } }
+      if (n === 'dashboard_pages_create' && (typeof res?.result?.id !== 'string' || res.result.success !== true)) shapeErr(`expected { result: { id, success: true } }`);
+      if (n === 'dashboard_pages_rename' || n === 'dashboard_pages_delete' || n === 'dashboard_pages_reset') {
+        if (res?.result?.success !== true) shapeErr(`expected { result: { success: true } }`);
+      }
+      if (n === 'dashboard_widgets_add' && (typeof res?.result?.id !== 'string' || res.result.success !== true)) shapeErr(`expected { result: { id, success: true } }`);
+      if (n === 'dashboard_widgets_update' || n === 'dashboard_widgets_remove' || n === 'dashboard_widgets_copy' || n === 'dashboard_layout_update') {
+        if (res?.result?.success !== true) shapeErr(`expected { result: { success: true } }`);
       }
       // tags_create: createTool wraps returned id in { result }
       if (n === 'tags_create') {
@@ -499,6 +549,29 @@ console.log('Running generated tools smoke tests');
         const r = res.result;
         if (typeof r?.found !== 'boolean') shapeErr(`expected result.found to be boolean`);
         if (typeof r?.id !== 'string') shapeErr(`expected result.id to be a string`);
+      }
+      // categories_get_automations (#840): createTool wraps the read in { result }
+      if (n === 'categories_get_automations') {
+        if (!res || !('result' in res)) shapeErr(`expected { result } wrapper`);
+        const r = res.result;
+        if (r?.source !== 'notes' && r?.source !== 'ui') shapeErr(`expected result.source to be notes or ui`);
+        if (typeof r?.categoryId !== 'string') shapeErr(`expected result.categoryId to be a string`);
+        if (!Array.isArray(r?.cleanup)) shapeErr(`expected result.cleanup to be a list`);
+      }
+      // categories_set_automations (#842): createTool wraps the save in { result }
+      if (n === 'categories_set_automations') {
+        if (!res || !('result' in res)) shapeErr('expected { result } wrapper');
+        const r = res.result;
+        if (r?.source !== 'ui') shapeErr('expected result.source to be ui');
+        if (typeof r?.verified !== 'boolean') shapeErr('expected result.verified to be a boolean');
+      }
+      // apply_templates and run_cleanup (#841): createTool wraps the result in { result }
+      if (n === 'budgets_apply_templates' || n === 'budgets_run_cleanup') {
+        if (!res || !('result' in res)) shapeErr('expected { result } wrapper');
+        const r = res.result;
+        if (r?.month !== '2026-01') shapeErr('expected result.month to echo the month');
+        if (typeof r?.verified !== 'boolean') shapeErr('expected result.verified to be a boolean');
+        if (!Array.isArray(r?.changes)) shapeErr('expected result.changes to be a list');
       }
       // notes_update: createTool wraps the result in { result }
       if (n === 'notes_update') {

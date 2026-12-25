@@ -178,7 +178,8 @@ await check('read-only: all five actions are refused with MCP_READ_ONLY and run 
 await check('published schema: flat, action required, no oneOf or anyOf, every property typed and described', () => {
   const js = z.toJSONSchema(tool.inputSchema);
   assert.strictEqual(js.type, 'object');
-  assert.ok(!/oneOf|anyOf/.test(JSON.stringify(js)), 'no oneOf or anyOf at any depth');
+  // #710: match the KEYWORD (a JSON key), not the text: a description now names the oneOf operator.
+  assert.ok(!/"(oneOf|anyOf)":/.test(JSON.stringify(js)), 'no oneOf or anyOf at any depth');
   assert.deepStrictEqual(js.required, ['action']);
   assert.deepStrictEqual(js.properties.action.enum, ['create', 'create_batch', 'upsert', 'update', 'delete']);
   assert.deepStrictEqual(js.properties.stage.type, ['string', 'null']);
@@ -203,5 +204,138 @@ await check('compactLegacyNames covers the five targets, all write-capable', () 
 await check('NEGATIVE: update with only id is refused and calls nothing', () =>
   refused({ action: 'update', id: U1 }, /update needs at least one of: stage, conditions_op, conditions, actions/));
 
+await check('#703: update and upsert pass a notes hasTags condition through', async () => {
+  const TAGC = { field: 'notes', op: 'hasTags', value: '#trip' };
+  await expectCall({ action: 'update', id: U1, conditions: [TAGC] }, 'actual_rules_update', { id: U1, fields: { conditions: [TAGC] } });
+  await expectCall({ action: 'upsert', conditions: [TAGC], actions: [ACT] }, 'actual_rules_create_or_update', { conditions: [TAGC], actions: [ACT] });
+});
+await check('#703 #711: the description names the tag operators for notes and payee_name only', () => {
+  const d = spec.description;
+  assert.ok(d.includes('hasTags') && d.includes('hasAnyTag'));
+  const sentence = d.split('. ').find((x) => x.includes('hasTags'));
+  assert.ok(/notes/.test(sentence) && /payee_name/.test(sentence), sentence);
+  assert.ok(!/imported_payee|description/.test(sentence), sentence);
+});
+await check('#710: array and boolean condition values pass through every action unchanged', async () => {
+  const LIST = { field: 'payee', op: 'oneOf', value: [U1, U2] };
+  const FLAG = { field: 'cleared', op: 'is', value: true };
+  await expectCall({ action: 'create', conditions: [LIST, FLAG], actions: [ACT] }, 'actual_rules_create', { conditions: [LIST, FLAG], actions: [ACT] });
+  await expectCall({ action: 'upsert', conditions: [LIST], actions: [ACT] }, 'actual_rules_create_or_update', { conditions: [LIST], actions: [ACT] });
+  await expectCall({ action: 'update', id: U1, conditions: [FLAG] }, 'actual_rules_update', { id: U1, fields: { conditions: [FLAG] } });
+  await expectCall({ action: 'create_batch', rules: [{ conditions: [LIST], actions: [ACT] }] }, 'actual_rules_create_batch', { rules: [{ conditions: [LIST], actions: [ACT] }] });
+});
+await check('#710 NEGATIVE: an object or a nested array as a condition value is refused by the schema', async () => {
+  await refused({ action: 'create', conditions: [{ field: 'payee', op: 'oneOf', value: { a: 1 } }], actions: [ACT] }, /conditions/);
+  await refused({ action: 'create', conditions: [{ field: 'payee', op: 'oneOf', value: [[U1]] }], actions: [ACT] }, /conditions/);
+});
+await check('#710: the real legacy handler refuses the bad shapes through the compact tool', async () => {
+  const t = buildCompactTool(spec, { callOperation: async (_n, a) => legacyCreate.call(a) }, phrases);
+  for (const [c, re] of [
+    [{ field: 'payee', op: 'oneOf', value: [] }, /requires a non-empty array/],
+    [{ field: 'payee', op: 'is', value: [U1] }, /does not accept an array/],
+    [{ field: 'cleared', op: 'is', value: 'true' }, /must be true or false/],
+    [{ field: 'notes', op: 'is', value: true }, /does not accept a boolean/],
+  ]) {
+    let e;
+    try { await t.call({ action: 'create', conditions: [c], actions: [ACT] }); } catch (x) { e = x; }
+    assert.ok(e && re.test(e.message), `${re} vs ${e && e.message}`);
+  }
+});
+await check('#710: the description names the list and flag forms', () => {
+  const d = spec.description;
+  assert.ok(/oneOf, notOneOf with an array of ids/.test(d), d);
+  assert.ok(/cleared, reconciled take is with true or false/.test(d), d);
+});
+await check('#711: the description names the new operators and fields, and no longer offers description', () => {
+  const d = spec.description;
+  for (const w of ['payee_name', 'category_group', 'onBudget', 'offBudget', 'isbetween', '{num1, num2}']) assert.ok(d.includes(w), w);
+  assert.ok(/date takes is, isapprox/.test(d), d);
+  assert.ok(!/\bdescription\)/.test(d) && !/\(imported_payee, notes, description\)/.test(d), d);
+});
+await check('#711: a new operator passes the compact schema and the real legacy handler', async () => {
+  let sent;
+  const t = buildCompactTool(spec, { callOperation: async (_n, a) => { sent = a; return legacyCreate.call(a); } }, phrases);
+  const original = (await import('../../dist/src/lib/actual-adapter.js')).default;
+  const savedCreate = original.createRule;
+  original.createRule = async () => 'rule-711';
+  try {
+    const RANGE = { field: 'amount', op: 'isbetween', value: { num1: 1000, num2: 5000 } };
+    const out = await t.call({ action: 'create', conditions: [RANGE], actions: [ACT] });
+    assert.deepStrictEqual(sent.conditions, [RANGE]);
+    assert.strictEqual(out.id, 'rule-711');
+  } finally { original.createRule = savedCreate; }
+});
+await check('#711 NEGATIVE: an unknown condition field is refused by the real legacy handler through the compact tool', async () => {
+  const t = buildCompactTool(spec, { callOperation: async (_n, a) => legacyCreate.call(a) }, phrases);
+  let e;
+  try { await t.call({ action: 'create', conditions: [{ field: 'description', op: 'contains', value: 'x' }], actions: [ACT] }); } catch (x) { e = x; }
+  assert.ok(e && e.message === 'Unknown condition field "description". Valid fields: imported_payee, payee, payee_name, account, category, category_group, notes, amount, date, cleared, reconciled.', String(e && e.message));
+});
+await check('#867: the description says date takes isbetween with two dates', () =>
+  assert.ok(spec.description.includes('date takes is, isapprox, isbetween ({num1, num2} dates), gt, gte, lt, lte.'), spec.description));
+await check('#867: a date range reaches the legacy call as sent, on create and update', async () => {
+  const RANGE = { field: 'date', op: 'isbetween', value: { num1: '2026-12-01', num2: '2026-12-31' } };
+  await expectCall({ action: 'create', conditions: [RANGE], actions: [ACT] }, 'actual_rules_create', { conditions: [RANGE], actions: [ACT] });
+  await expectCall({ action: 'update', id: U1, conditions: [RANGE] }, 'actual_rules_update', { id: U1, fields: { conditions: [RANGE] } });
+});
+await check('#867 NEGATIVE: a range without num2 is refused naming num2, on create, upsert, update and create_batch', async () => {
+  const half = { field: 'date', op: 'isbetween', value: { num1: '2026-12-01' } };
+  const re = /a range with both num1 and num2/;
+  await refused({ action: 'create', conditions: [half], actions: [ACT] }, re);
+  await refused({ action: 'upsert', conditions: [half], actions: [ACT] }, re);
+  await refused({ action: 'update', id: U1, conditions: [half] }, re);
+  await refused({ action: 'create_batch', rules: [{ conditions: [half], actions: [ACT] }] }, re);
+});
+await check('#867 NEGATIVE: a range of two months is refused by the real legacy handler through the compact tool', async () => {
+  const t = buildCompactTool(spec, { callOperation: async (_n, a) => legacyCreate.call(a) }, phrases);
+  const original = (await import('../../dist/src/lib/actual-adapter.js')).default;
+  const savedCreate = original.createRule;
+  let written = 0;
+  original.createRule = async () => { written += 1; return 'rule-867'; };
+  let e;
+  try { await t.call({ action: 'create', conditions: [{ field: 'date', op: 'isbetween', value: { num1: '2026-11', num2: '2026-12' } }], actions: [ACT] }); } catch (x) { e = x; } finally { original.createRule = savedCreate; }
+  assert.equal(written, 0, 'the adapter must not be called');
+  assert.ok(e && e.message === 'Operator "isbetween" on field "date" requires {num1, num2} as two YYYY-MM-DD dates (real calendar days), for example {"num1": "2026-12-01", "num2": "2026-12-31"}.', String(e && e.message));
+});
+// ---- #761: condition options and unknown nested keys ----
+
+const OUTFLOW = { field: 'amount', op: 'is', value: 5002, options: { outflow: true } };
+await check('#761: an outflow condition is passed to the legacy call with its options intact', () =>
+  expectCall({ action: 'create', conditions: [OUTFLOW], actions: [ACT] }, 'actual_rules_create', { conditions: [OUTFLOW], actions: [ACT] }));
+await check('#761 NEGATIVE: an unknown condition key is refused naming key and index, for create, upsert and update', async () => {
+  const bad = { ...COND, zzz: 1 };
+  await refused({ action: 'create', conditions: [bad], actions: [ACT] }, /conditions: unknown key "zzz" at 0/);
+  await refused({ action: 'upsert', conditions: [bad], actions: [ACT] }, /conditions: unknown key "zzz" at 0/);
+  await refused({ action: 'update', id: U1, conditions: [bad] }, /conditions: unknown key "zzz" at 0/);
+  await refused({ action: 'create', conditions: [COND, bad], actions: [ACT] }, /conditions: unknown key "zzz" at 1/);
+});
+await check('#761 NEGATIVE: an unknown action key is refused naming key and index (create, upsert, update)', async () => {
+  const bad = { ...ACT, bogus: true };
+  await refused({ action: 'create', conditions: [COND], actions: [bad] }, /actions: unknown key "bogus" at 0/);
+  await refused({ action: 'upsert', conditions: [COND], actions: [ACT, bad] }, /actions: unknown key "bogus" at 1/);
+  await refused({ action: 'update', id: U1, actions: [bad] }, /actions: unknown key "bogus" at 0/);
+});
+await check('#761 NEGATIVE: create_batch refuses an unknown key in a nested condition and action with its path', async () => {
+  await refused({ action: 'create_batch', rules: [{ conditions: [COND], actions: [ACT] }, { conditions: [{ ...COND, zzz: 1 }], actions: [ACT] }] }, /rules: unknown key "zzz" at 1\.conditions\.0/);
+  await refused({ action: 'create_batch', rules: [{ conditions: [COND], actions: [{ ...ACT, bogus: 1 }] }] }, /rules: unknown key "bogus" at 0\.actions\.0/);
+});
+await check('#761 NEGATIVE: an unknown key inside options is refused naming it', () =>
+  refused({ action: 'create', conditions: [{ ...OUTFLOW, options: { outflow: true, sideways: 1 } }], actions: [ACT] }, /sideways/));
+await check('#761 NEGATIVE: options on a payee condition is refused by the real legacy handler through the compact tool', async () => {
+  const t = buildCompactTool(spec, { callOperation: async (_n, a) => legacyCreate.call(a) }, phrases);
+  let e;
+  try { await t.call({ action: 'create', conditions: [{ field: 'payee', op: 'is', value: U1, options: { outflow: true } }], actions: [ACT] }); } catch (x) { e = x; }
+  assert.ok(e && e.message === 'options is only valid on an amount condition', String(e && e.message));
+});
+await check('#762 NEGATIVE: empty lists and a mistyped set value are refused by the real legacy handlers through the compact tool', async () => {
+  const legacyUpdate = (await import('../../dist/src/tools/rules_update.js')).default;
+  const t = buildCompactTool(spec, { callOperation: async (n, a) => (n === 'actual_rules_update' ? legacyUpdate : legacyCreate).call(a) }, phrases);
+  const msg = async (args) => { try { await t.call(args); return ''; } catch (x) { return String(x && x.message); } };
+  assert.equal(await msg({ action: 'create', conditions: [], actions: [ACT] }), 'conditions must contain at least one condition, or the rule never matches');
+  assert.equal(await msg({ action: 'create', conditions: [COND], actions: [] }), 'actions must contain at least one action');
+  assert.equal(await msg({ action: 'update', id: U1, conditions: [] }), 'conditions must contain at least one condition, or the rule never matches');
+  assert.equal(await msg({ action: 'create', conditions: [COND], actions: [{ op: 'set', field: 'amount', value: 'abc' }] }),
+    'Action "set" on field "amount" needs an integer value in cents, but got "abc".');
+});
 console.log(`\n[compact-manage-rules] Results: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

@@ -22,7 +22,7 @@ console.log('\n[prompt-registry]');
 
 const { z, ZodError } = await import('zod');
 const {
-  resolveOfferedPrompts, renderPrompt, assertPromptNames, assertRequiredToolsKnown, assertArgsBounded,
+  resolveOfferedPrompts, renderPrompt, assertPromptNames, assertRequiredToolsKnown, assertArgsBounded, assertArgumentTitles,
 } = await import('../../dist/src/prompts/registry.js');
 const { PROMPT_DEFINITIONS } = await import('../../dist/src/prompts/index.js');
 const { COMPACT_TOOLS } = await import('../../dist/src/compact/registry.js');
@@ -100,6 +100,7 @@ await check('the real PROMPT_DEFINITIONS pass every validator', async () => {
   assertPromptNames(PROMPT_DEFINITIONS);
   assertRequiredToolsKnown(PROMPT_DEFINITIONS, known);
   assertArgsBounded(PROMPT_DEFINITIONS);
+  assertArgumentTitles(PROMPT_DEFINITIONS);
 });
 
 // ---------------------------------------------------------------- assertRequiredToolsKnown
@@ -168,6 +169,67 @@ await check('renderPrompt throws a ZodError on a missing required argument', () 
 await check('renderPrompt throws a ZodError on a malformed value and on an unknown key', () => {
   assert.throws(() => renderPrompt(def(), { month: 'October' }), ZodError);
   assert.throws(() => renderPrompt(def(), { month: '2026-10', extra: 'x' }), ZodError);
+});
+
+// ---------------------------------------------------------------- #772 normalisation
+const { normalizePromptArgs } = await import('../../dist/src/prompts/registry.js');
+await check('normalizePromptArgs drops blank strings, trims the rest, leaves non-strings and non-objects alone (#772)', () => {
+  assert.deepStrictEqual(normalizePromptArgs({ a: '', b: '  ', c: ' 3 ', d: 'x' }), { c: '3', d: 'x' });
+  assert.deepStrictEqual(normalizePromptArgs({ a: null, b: 5, c: { x: ' y ' } }), { a: null, b: 5, c: { x: ' y ' } });
+  assert.strictEqual(normalizePromptArgs('EVIL'), 'EVIL');
+  assert.strictEqual(normalizePromptArgs(null), null);
+  const arr = ['  '];
+  assert.strictEqual(normalizePromptArgs(arr), arr);
+  const input = { a: ' x ' };
+  normalizePromptArgs(input);
+  assert.strictEqual(input.a, ' x ', 'the caller object is not mutated');
+});
+await check('a blank value under an unknown key is refused, not ignored (#772)', () => {
+  assert.deepStrictEqual(normalizePromptArgs({ a: '', zz: '', yy: ' v ' }, new Set(['a'])), { zz: '', yy: ' v ' });
+  for (const d of PROMPT_DEFINITIONS) {
+    for (const v of ['', '   ']) assert.throws(() => renderPrompt(d, { montth_typo: v }), ZodError, d.name);
+  }
+});
+await check('a JSON.parse __proto__ key survives normalisation as an own key and is still refused (#772)', () => {
+  const hostile = JSON.parse('{"__proto__":{"a":1}}');
+  const out = normalizePromptArgs(hostile);
+  assert.ok(Object.prototype.hasOwnProperty.call(out, '__proto__'));
+  for (const d of PROMPT_DEFINITIONS) assert.throws(() => renderPrompt(d, hostile), ZodError, d.name);
+});
+await check('every real prompt renders an empty or blank value for every argument as omitted (#772)', () => {
+  for (const d of PROMPT_DEFINITIONS) {
+    const baseline = renderPrompt(d, {});
+    for (const a of d.arguments) {
+      for (const blank of ['', '   ', '\t\n']) {
+        assert.strictEqual(renderPrompt(d, { [a.name]: blank }), baseline, `${d.name}.${a.name} = ${JSON.stringify(blank)}`);
+      }
+    }
+  }
+});
+await check('non-string values are still refused, not defaulted (#772)', () => {
+  const d = PROMPT_DEFINITIONS.find((x) => x.name === 'monthly_review');
+  for (const v of [null, 5, {}, []]) assert.throws(() => renderPrompt(d, { month: v }), ZodError, JSON.stringify(v));
+  assert.throws(() => renderPrompt(d, 'EVIL'), ZodError);
+  assert.doesNotThrow(() => renderPrompt(d, null), 'arguments: null still means defaults');
+});
+
+// #774: render learns which keys were defaulted, from the NORMALISED input.
+await check('render receives the defaulted keys from the normalised input (#774)', () => {
+  const d = def({
+    arguments: [{ name: 'a', description: 'a', required: false }, { name: 'b', description: 'b', required: false }],
+    argsSchema: z.strictObject({ a: z.string().default('x'), b: z.string().default('y') }),
+    render: (_args, ctx) => [...ctx.defaulted].sort().join(','),
+  });
+  assert.strictEqual(renderPrompt(d, undefined), 'a,b');
+  assert.strictEqual(renderPrompt(d, null), 'a,b');
+  assert.strictEqual(renderPrompt(d, {}), 'a,b');
+  assert.strictEqual(renderPrompt(d, { a: 'given' }), 'b');
+  assert.strictEqual(renderPrompt(d, { a: 'given', b: 'given' }), '');
+  assert.strictEqual(renderPrompt(d, { a: '' }), 'a,b', 'a blank value counts as defaulted (#772)');
+  assert.strictEqual(renderPrompt(d, { a: '  ', b: 'q' }), 'a');
+});
+await check('a one-parameter render still works (#774)', () => {
+  assert.strictEqual(renderPrompt(def(), { month: '2026-10' }), 'Review 2026-10');
 });
 
 console.log(`\n[prompt-registry] Results: ${passed} passed, ${failed} failed`);

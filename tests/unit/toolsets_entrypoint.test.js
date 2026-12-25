@@ -59,7 +59,7 @@ const baseEnv = () => {
     ACTUAL_DATA_DIR: DATA_DIR,
     LOG_LEVEL: 'error',
   };
-  for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE']) delete env[k];
+  for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE', 'MCP_EXPERIMENTAL']) delete env[k];
   return env;
 };
 
@@ -147,8 +147,10 @@ await check('stdio: legacy surface, a hidden tool is refused over the wire, nami
     { id: 3, method: 'tools/call', params: { name: 'actual_bank_sync', arguments: {} } },
   ]);
   const r = res.get(3);
-  const text = r.error ? r.error.message : r.result?.content?.map((c) => c.text).join(' ');
-  assert.ok(r.error || r.result?.isError, `the call must fail, got ${JSON.stringify(r).slice(0, 200)}`);
+  // #769: a hidden tool is a KNOWN tool refused by policy, so exactly one shape: an isError result.
+  assert.strictEqual(r.error, undefined, `a hidden tool must not be a protocol error, got ${JSON.stringify(r).slice(0, 200)}`);
+  assert.strictEqual(r.result?.isError, true, `the call must fail as an isError result, got ${JSON.stringify(r).slice(0, 200)}`);
+  const text = r.result.content.map((c) => c.text).join(' ');
   assert.ok(/MCP_TOOLSETS/.test(text), `the refusal must name MCP_TOOLSETS, got: ${text}`);
 });
 
@@ -161,7 +163,8 @@ await check('stdio: legacy surface, MCP_READ_ONLY=true lists no write-capable to
   assert.ok(names.length > 0);
   assert.deepStrictEqual(names.filter((n) => WRITE_CAPABLE.has(n)), []);
   const r = res.get(3);
-  const text = r.error ? r.error.message : r.result?.content?.map((c) => c.text).join(' ');
+  assert.strictEqual(r.result?.isError, true, `the refusal must be an isError result, got ${JSON.stringify(r).slice(0, 200)}`);
+  const text = r.result.content.map((c) => c.text).join(' ');
   assert.ok(/MCP_READ_ONLY/.test(text), `the refusal must name MCP_READ_ONLY, got: ${text}`);
 });
 
@@ -175,6 +178,19 @@ await check('stdio: MCP_TOOLSETS=chat under the default surface lists the six co
   sameSet(res.get(2).result.tools.map((t) => t.name), COMPACT_CHAT);
 });
 
+await check('stdio: MCP_TOOLSETS=chat publishes only reachable actions, and a hidden one is refused naming MCP_TOOLSETS (#770)', async () => {
+  const call = { id: 3, method: 'tools/call', params: { name: 'manage_budget_months', arguments: { action: 'hold', month: '2026-01', amount: 5 } } };
+  const res = await stdioSession({ MCP_TOOLSETS: 'chat' }, [INIT, INITIALIZED, LIST, call]);
+  const tools = new Map(res.get(2).result.tools.map((t) => [t.name, t]));
+  assert.deepStrictEqual(tools.get('manage_budget_months').inputSchema.properties.action.enum, ['set_amount', 'set_amount_batch', 'transfer']);
+  assert.ok(!tools.get('run_query').description.includes('search_transactions'), 'run_query must not name a tool the preset hides');
+  assert.ok(tools.has('list_budget_months'), 'actual_budgets_get_months is in the chat preset, so list_budget_months is published');
+  const r = res.get(3);
+  assert.strictEqual(r.result?.isError, true);
+  const text = r.result.content.map((c) => c.text).join(' ');
+  assert.ok(/MCP_TOOLSETS/.test(text) && /Enabled actions: set_amount, set_amount_batch, transfer\./.test(text), text);
+});
+
 await check('stdio: legacy surface with unset toolsets lists the whole registry', async () => {
   const res = await stdioSession(LEGACY, [INIT, INITIALIZED, LIST]);
   const names = res.get(2).result.tools.map((t) => t.name);
@@ -182,7 +198,10 @@ await check('stdio: legacy surface with unset toolsets lists the whole registry'
   await registryManager.initialize({ toolsets: '', tools: '', readOnly: false });
   const registry = registryManager.getToolNames();
   assert.ok(registry.length > 0);
-  assert.deepStrictEqual([...names].sort(), [...registry].sort());
+  // #840: the registry minus the tools gated by MCP_EXPERIMENTAL (unset here, so none is published).
+  const { EXPERIMENTAL } = await import('../../dist/src/lib/toolsets.js');
+  const gated = new Set(Object.values(EXPERIMENTAL).flat());
+  assert.deepStrictEqual([...names].sort(), registry.filter((n) => !gated.has(n)).sort());
 });
 
 // ---------------------------------------------------------------- startup failures
@@ -220,7 +239,7 @@ await check('an invalid MCP_TOOL_SURFACE value exits 1, naming the variable and 
 await check('MCP_TOOL_SURFACE=compact publishes exactly the compact tools over stdio, with annotations and titles (#672)', async () => {
   const res = await stdioSession({ MCP_TOOL_SURFACE: 'compact' }, [INIT, INITIALIZED, LIST]);
   const tools = res.get(2).result.tools;
-  assert.deepStrictEqual(tools.map((t) => t.name), ['get_context', 'list_entities', 'search_transactions', 'summarize_transactions', 'list_budget_months', 'run_query', 'manage_transactions', 'manage_accounts', 'manage_categories', 'manage_payees', 'manage_tags', 'manage_rules', 'manage_schedules', 'manage_budget_months', 'manage_budget_files']);
+  assert.deepStrictEqual(tools.map((t) => t.name), ['get_context', 'list_entities', 'search_transactions', 'summarize_transactions', 'list_budget_months', 'run_query', 'manage_transactions', 'manage_accounts', 'manage_categories', 'manage_payees', 'manage_rules', 'manage_schedules', 'manage_budget_months', 'manage_budget_files', 'manage_dashboards']);
   for (const t of tools) {
     assert.strictEqual(t.annotations.readOnlyHint, !t.name.startsWith('manage_'), `${t.name} readOnlyHint (the manage_ tools write, #675, #676)`);
     assert.ok(typeof t.title === 'string' && t.title.length > 0, `${t.name} title`);
@@ -239,7 +258,7 @@ await check('NEGATIVE: the default surface does not list the legacy tools (#680)
   assert.strictEqual(dflt.length, 15);
   const legacy = (await stdioSession(LEGACY, [INIT, INITIALIZED, LIST])).get(2).result.tools.map((t) => t.name);
   assert.ok(!legacy.includes('get_context') && !legacy.includes('list_entities'));
-  assert.strictEqual(legacy.length, 85);
+  assert.strictEqual(legacy.length, 96);
 });
 
 await check('a configuration that resolves to zero tools exits 1', async () => {

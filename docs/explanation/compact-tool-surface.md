@@ -1,8 +1,8 @@
 # Compact tool surface
 
-**Status:** design record for #670, implemented by #671 to #682. #671 is implemented: the `MCP_TOOL_SURFACE` setting, the registry, the dispatcher and `callOperation`. #672 ships the first two compact tools, `get_context` and `list_entities`, plus routes (section 4d) and the section 4b rewrite of legacy names in error text. #673 ships `search_transactions` and `summarize_transactions`. #674 ships `list_budget_months` and `run_query`, the first tools with no selector (`selector: null` in the spec; a route trigger or the single action decides). #675 ships `manage_transactions` (rows 37 to 43), the first write tool: destructive, hidden under `MCP_READ_ONLY`, `null` accepted only for `update`, its strict id, date and amount rules enforced per action by the row refines because the published entry must stay under the 3900 byte cap; the section 4b rewrite of `result.error` was already in the dispatcher. #676 ships `manage_accounts`, `manage_categories`, `manage_payees` and `manage_tags` (rows 44 to 62, 71 to 73 and `notes_update` from action `set_note`): destructive, hidden under `MCP_READ_ONLY`, `entity` routes to the group tools and is never forwarded, `manage_accounts` is the one open-world compact tool (bank sync), and `notes_update` is the one legacy tool several compact tools may map, allowed by the parity test only from `set_note`. `compactInputSchema` now treats `x` and `x.optional()` as one declaration, so a key required in one action and optional in another stays typed. #677 ships `manage_rules` (rows 63 to 67) and `manage_schedules` (rows 68 to 70): both destructive and hidden under `MCP_READ_ONLY`, `nullAsAbsent` off, no `.default()` anywhere so an update never injects a legacy default, and the published schemas free of `anyOf`. A schedule `amount` and `date` publish a multi-type `type` and are checked as the real unions in the row refine; rule `conditions`, `actions` and `rules` publish loose typed items and the real legacy schemas run in the refine. Items inside `create_batch` `rules` keep their legacy camelCase keys (`conditionsOp`), and `conditions_op` inside an item is refused by name. `create_batch` keeps the legacy `{ result: { succeeded, failed, ... } }` wrapper because that tool is built with `createTool`. The stale `listTool` in the adapter is corrected to `actual_accounts_list`. #678 ships the last two, `manage_budget_months` (rows 74 to 79 and `notes_update` from action `set_note`) and `manage_budget_files` (rows 80 to 82), so all 15 compact tools have shipped. `manage_budget_months` is the one write tool that is not destructive (`destructiveHint` false) and is hidden under `MCP_READ_ONLY`; `manage_budget_files` is destructive (import replaces the local copy of the archive's budget and loads it). `set_note` needs the new optional `build` hook on a `CompactTarget`, which derives the legacy arguments (`id` as `budget-<month>`) from the validated ones before rename, drop, wrap and fixed run. Both tools check the real rules (month shape, UUIDs, integer cents, positive hold and transfer amounts, the batch item schema, the import path or base64 exclusivity, the safe export filename) in per-action refines, so the published schemas stay typed and free of `anyOf`. `budget_name` is checked by a refine and never a regex (#293).
+**Status:** design record for #670, implemented by #671 to #682. #671 is implemented: the `MCP_TOOL_SURFACE` setting, the registry, the dispatcher and `callOperation`. #672 ships the first two compact tools, `get_context` and `list_entities`, plus routes (section 4d) and the section 4b rewrite of legacy names in error text. #673 ships `search_transactions` and `summarize_transactions`. #674 ships `list_budget_months` and `run_query`, the first tools with no selector (`selector: null` in the spec; a route trigger or the single action decides). #675 ships `manage_transactions` (rows 37 to 43), the first write tool: destructive, hidden under `MCP_READ_ONLY`, `null` accepted only for `update`, its strict id, date and amount rules enforced per action by the row refines because the published entry must stay under the 3900 byte cap; the section 4b rewrite of `result.error` was already in the dispatcher. #676 ships `manage_accounts`, `manage_categories`, `manage_payees` and `manage_tags` (rows 44 to 62, 71 to 73 and `notes_update` from action `set_note`): destructive, hidden under `MCP_READ_ONLY`, `entity` routes to the group tools and is never forwarded, `manage_accounts` is the one open-world compact tool (bank sync), and `notes_update` is the one legacy tool several compact tools may map, allowed by the parity test only from `set_note`. `compactInputSchema` now treats `x` and `x.optional()` as one declaration, so a key required in one action and optional in another stays typed. #677 ships `manage_rules` (rows 63 to 67) and `manage_schedules` (rows 68 to 70): both destructive and hidden under `MCP_READ_ONLY`, `nullAsAbsent` off, no `.default()` anywhere so an update never injects a legacy default, and the published schemas free of `anyOf`. A schedule `amount` and `date` publish a multi-type `type` and are checked as the real unions in the row refine; rule `conditions`, `actions` and `rules` publish loose typed items and the real legacy schemas run in the refine. Items inside `create_batch` `rules` keep their legacy camelCase keys (`conditionsOp`), and `conditions_op` inside an item is refused by name. `create_batch` keeps the legacy `{ result: { succeeded, failed, ... } }` wrapper because that tool is built with `createTool`. The stale `listTool` in the adapter is corrected to `actual_accounts_list`. #678 ships the last two, `manage_budget_months` (rows 74 to 79 and `notes_update` from action `set_note`) and `manage_budget_files` (rows 80 to 82), so all 15 compact tools have shipped. `manage_budget_months` is the one write tool that is not destructive (`destructiveHint` false) and is hidden under `MCP_READ_ONLY`; `manage_budget_files` is destructive (import adds a server budget file that no tool here can remove, which is why the hint stays although it replaces nothing, #687). `set_note` needs the new optional `build` hook on a `CompactTarget`, which derives the legacy arguments (`id` as `budget-<month>`) from the validated ones before rename, drop, wrap and fixed run. Both tools check the real rules (month shape, UUIDs, integer cents, positive hold and transfer amounts, the batch item schema, the import path or base64 exclusivity, the safe export filename) in per-action refines, so the published schemas stay typed and free of `anyOf`. `budget_name` is checked by a refine and never a regex (#293).
 
-The compact surface is a second public tool list of 15 tools with no `actual_` prefix, named `verb_noun` in snake_case, each fronting a group of the 85 existing tools through one dispatcher. The implementation tickets (#671 to #678, #679, #680, #681) cite this page for the mapping, the schemas and the naming rules. The delivery plan is in `docs/plans/compact-tool-surface.md`.
+The compact surface is a second public tool list of 15 tools with no `actual_` prefix, named `verb_noun` in snake_case, each fronting a group of the existing `actual_*` tools through one dispatcher. The implementation tickets (#671 to #678, #679, #680, #681) cite this page for the mapping, the schemas and the naming rules. The delivery plan is in `docs/plans/compact-tool-surface.md`.
 
 ## Contents
 
@@ -12,7 +12,7 @@ The compact surface is a second public tool list of 15 tools with no `actual_` p
 - [4. Dispatch contract](#4-dispatch-contract)
 - [5. Update-shape normalisation](#5-update-shape-normalisation)
 - [6. Settled design points](#6-settled-design-points)
-- [7. Full mapping of the 85 tools](#7-full-mapping-of-the-85-tools)
+- [7. Full mapping of the legacy tools](#7-full-mapping-of-the-legacy-tools)
 - [8. Flat schemas of the 15 tools](#8-flat-schemas-of-the-15-tools)
 - [Prompt visibility per surface](#prompt-visibility-per-surface-660)
 - [9. Rollout](#9-rollout)
@@ -59,7 +59,7 @@ Example: under `MCP_TOOL_SURFACE=all` with `MCP_TOOLSETS=context`, `manage_trans
 
 ### 4b. Legacy names in output
 
-Errors pass through untouched as types: `NotFoundRefusal`, `OutOfRangeRefusal` and `isPreflightRefusal` keep working. The legacy tool name is baked into the refusal text when it is constructed (`notFoundMsg` in `src/lib/errors.ts`, called by the `NotFoundRefusal` constructor). Several legacy tools also catch a refusal and return it as a value (`transactions_create` returns `{success: false, error, id: null}`, `budgets_set_amount` returns `{success: false, error}`, `notes_update` returns `{error}`), so rewriting the `listTool` property alone changes nothing a client sees.
+Errors pass through untouched as types: `NotFoundRefusal`, `OutOfRangeRefusal`, `ConflictRefusal` and `isPreflightRefusal` keep working. The legacy tool name is baked into the refusal text when it is constructed (`notFoundMsg` in `src/lib/errors.ts`, called by the `NotFoundRefusal` constructor). Several legacy tools also catch a refusal and return it as a value (`transactions_create` returns `{success: false, error, id: null}`, `budgets_set_amount` returns `{success: false, error}`, `notes_update` returns `{error}`), so rewriting the `listTool` property alone changes nothing a client sees.
 
 The dispatcher therefore rewrites names in text: in the message of any error a `callOperation` call throws, and in a returned top-level `error` string, every `actual_<name>` that appears in the section 7 table is replaced by its compact (tool, selector) phrase. For example `actual_accounts_list` becomes `list_entities with type account`. So `manage_transactions` `{action: "create"}` with an unknown account id returns an `error` text that names `list_entities with type account`, never `actual_accounts_list`.
 
@@ -99,6 +99,8 @@ Two routes triggered together are refused as mutually exclusive, a trigger witho
 | schedule | `actual_schedules_get` | `name` to `actual_get_id_by_name`; `schedule_id`, `start`, `end`, `count` to `actual_schedules_dates` |
 | note | `actual_notes_get` (`id` required) | none |
 | budget_file | `actual_budgets_list_available` | `scope: "server"` to `actual_budgets_get_all` |
+| dashboard_page | `actual_dashboard_pages_list` | none |
+| dashboard_widget | `actual_dashboard_widgets_list` | none (`page_id` is the legacy name too) |
 
 Parity counting (`tests/unit/compact_mapping_parity.test.js`): a legacy tool is mapped when some row or route of a compact tool targets it, and it must belong to exactly one compact tool. Several rows or routes of the same tool may share a target, so `actual_entities_search` and `actual_get_id_by_name` are counted once, under `list_entities`, however many types route to them.
 
@@ -108,7 +110,7 @@ The 4b rewrite lives in `src/compact/dispatch.ts` (`legacyPhrases`, `rewriteErro
 
 Found in code: the legacy update tools disagree. `accounts_update`, `categories_update`, `category_groups_update`, `payees_update`, `rules_update` and `transactions_update` take `{ id, fields: {...} }`. `account_groups_update`, `schedules_update` and `tags_update` are flat. The compact layer is flat everywhere, and the dispatcher wraps the non-id properties into `fields` where the legacy tool expects it.
 
-`transactions_update_batch` is a separate case: each item of its `updates` array is `{ id, fields }`, and the batch `fields` object has nine keys (`account`, `date`, `amount`, `payee`, `payee_name`, `imported_payee`, `category`, `notes`, `cleared`), fewer than the thirteen of `transactions_update`. `imported_id`, `transfer_id`, `reconciled` and `subtransactions` are not accepted in a batch.
+`transactions_update_batch` is a separate case: each item of its `updates` array is `{ id, fields }`, and the batch `fields` object has nine keys (`account`, `date`, `amount`, `payee`, `payee_name`, `imported_payee`, `category`, `notes`, `cleared`), fewer than the twelve of `transactions_update` (#746 removed `transfer_id` from both: a transfer link has no safe edit). `imported_id`, `reconciled` and `subtransactions` are not accepted in a batch.
 
 ## 6. Settled design points
 
@@ -124,14 +126,14 @@ Each was decided with a code fact.
 - **Batch caps** are the legacy caps (`transactions_update_batch` 50, `budget_updates_batch` 1 to 100, `rules_create_batch` 50), and `transactions_update_batch` stays non-atomic.
 - **Session tools.** `session_list` and `session_close` are HTTP administration of the session pool, not budget operations, so they stay outside the compact surface (reachable under `legacy` and `all` in Phase A). When #682 removes `legacy` and `all`, they are dropped from the public surface on purpose: pooled sessions still leave through the idle timeout (`SESSION_IDLE_TIMEOUT_MINUTES`, `src/lib/ActualConnectionPool.ts`) and the `MAX_CONCURRENT_SESSIONS` and `MAX_SESSIONS_PER_PRINCIPAL` caps, and publishing them beside the 15 would cost Tool Count 5. If an operator needs them later, they return as an opt-in admin surface in a new ticket. #682's parity test keeps them in its out-of-scope list as removed operations.
 - **Output schemas.** `accounts_list` and `accounts_get_balance` are the only legacy tools with an `outputSchema`. `list_entities` and `summarize_transactions` return several shapes, so they declare none, and their `structuredContent` for those two selectors is dropped (#642). Accepted: the text content is unchanged.
-- **Annotations** are per tool: `readOnlyHint: true` only on the six read tools; `destructiveHint: true` on any tool with a delete, merge, close, import or bank_sync action, which is every `manage_*` tool except `manage_budget_months`. They remain hints; nothing in `src/` may branch on them, and the compact layer adds no authorization surface.
+- **Annotations** are per tool: `readOnlyHint: true` only on the six read tools; `destructiveHint: true` on any tool with a delete, merge, close, import or bank_sync action, or one that overwrites budgeted amounts with no undo (#841: the experimental `apply_templates` and `run_cleanup` actions), which is every `manage_*` tool. They remain hints; nothing in `src/` may branch on them, and the compact layer adds no authorization surface.
 - **`MCP_READ_ONLY`.** No compact tool mixes reads and writes, so under read-only every `manage_*` tool is absent whole. The dispatcher still derives the per-action gate from `WRITE_CAPABLE` as defence in depth (per-action gating therefore reduces to per tool in practice).
 - **`MCP_TOOLSETS` and `MCP_TOOLS`** validate against legacy names. Under `compact` they must be `all` and empty (a startup error naming #680) until #680 remaps toolsets and the chat preset; under `all` they apply to legacy names only.
 - **Counting.** `scripts/tool-count.mjs` counts lines matching `^\s*'actual_` in `src/actualToolsManager.ts`, and `scripts/version-bump.js` regex-counts the same `^\s*'actual_` lines over that file for the `**Tool Count:**` markers. The compact registry therefore lives outside `src/actualToolsManager.ts` (`src/compact/registry.ts`), so those counts stay the legacy 85, and the compact surface reports 15. `tests/manual/tests/sanity.js` asserts `EXPECTED_TOOL_COUNT` (default 85), correct while the default is `legacy`; #680 and #681 set 15 for compact runs.
 
-## 7. Full mapping of the 85 tools
+## 7. Full mapping of the legacy tools
 
-85 legacy tools map to 15 compact tools. The table is generated from the compact registry and lives in the [migration guide](../guides/migrating-to-compact-tools.md#legacy-tool-to-compact-call), which has one row per legacy tool (the two session tools are marked legacy only). A unit test in #671 (`tests/unit/compact_mapping_parity.test.js`) keeps the mapping complete, and `tests/unit/docs_migration.test.js` (#669) keeps the table true.
+The legacy tools map to 15 compact tools. The table is generated from the compact registry and lives in the [migration guide](../guides/migrating-to-compact-tools.md#legacy-tool-to-compact-call), which has one row per legacy tool (the two session tools are marked legacy only). A unit test in #671 (`tests/unit/compact_mapping_parity.test.js`) keeps the mapping complete, and `tests/unit/docs_migration.test.js` (#669) keeps the table true.
 
 ## 8. Flat schemas of the 15 tools
 
@@ -156,6 +158,8 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 | `category_group` | `category_groups_get` | none | none |  |
 | `payee` | `payees_get` | none | query, match_type, limit, name, sort | same routing (type payees); `sort: "frequency"` -> actual_payees_common_list (and then no other field is allowed) |
 | `tag` | `tags_list` | none | none |  |
+| `dashboard_page` | `dashboard_pages_list` | none | none |  |
+| `dashboard_widget` | `dashboard_widgets_list` | none | page_id | forwarded as is (#706) |
 | `rule` | `rules_get` | none | payee_id | `payee_id` -> actual_payee_rules_get (legacy `payeeId`) |
 | `schedule` | `schedules_get` | none | name, schedule_id, start, end, count | `name` -> actual_get_id_by_name with type schedules; `schedule_id` (+`start`, `end`, `count`) -> actual_schedules_dates |
 | `note` | `notes_get` | id | none | id is an entity id or `budget-YYYY-MM` |
@@ -201,7 +205,7 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `create` | `transactions_create` | account, date, amount | payee, payee_name, notes, category, cleared, imported_id, subtransactions |  |
-| `update` | `transactions_update` | id | account, date, amount, payee, payee_name, imported_payee, category, notes, imported_id, transfer_id, cleared, reconciled, subtransactions | non-id properties are wrapped into the legacy `fields` object; at least one is required; nullable fields keep their legacy null meaning (null clears the field) |
+| `update` | `transactions_update` | id | account, date, amount, payee, payee_name, imported_payee, category, notes, imported_id, cleared, reconciled, subtransactions | non-id properties are wrapped into the legacy `fields` object; at least one is required; nullable fields keep their legacy null meaning (null clears the field) |
 | `update_batch` | `transactions_update_batch` | updates | none | `updates` is the legacy array of {id, fields}, max 50, not atomic |
 | `delete` | `transactions_delete` | id | none |  |
 | `import` | `transactions_import` | account_id, txs | none | `account_id` maps to legacy `accountId` |
@@ -212,8 +216,8 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `create` | `accounts_create / account_groups_create` | entity, name | balance (account), sort_order (account_group) | `entity` is `account` or `account_group` |
-| `update` | `accounts_update / account_groups_update` | entity, id; at least one field | name, offbudget, closed (account); name, sort_order (account_group) | account: non-id properties wrapped into legacy `fields`; account_group: legacy is flat; an update naming nothing to change is refused (`update needs at least one of: ...`) |
+| `create` | `accounts_create / account_groups_create` | entity, name | balance, offbudget (account) | `entity` is `account` or `account_group` |
+| `update` | `accounts_update / account_groups_update` | entity, id; at least one field | name, offbudget, closed, account_group_id (account; a group id, or null to ungroup); name, required (account_group) | account: non-id properties wrapped into legacy `fields`; account_group: legacy is flat; an update naming nothing to change is refused (`update needs at least one of: ...`) |
 | `close` | `accounts_close` | id | transfer_account_id, transfer_category_id | `entity` must be omitted or `account` (otherwise `entity: close accepts only account`); `transfer_account_id` may not equal `id`; an account with no transactions is removed rather than closed |
 | `reopen` | `accounts_reopen` | id | none |  |
 | `delete` | `accounts_delete / account_groups_delete` | entity, id | none |  |
@@ -224,8 +228,8 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `create` | `categories_create / category_groups_create` | entity, name; group_id (category) | is_income (both), hidden (category_group only) | `entity` is `category` or `category_group`; `hidden` on a category is refused because the legacy category tool has none |
-| `update` | `categories_update / category_groups_update` | entity, id; at least one field | name, group_id (category only), is_income, hidden | non-id properties wrapped into legacy `fields`; an empty update is refused |
+| `create` | `categories_create / category_groups_create` | entity, name; group_id (category) | is_income (both), hidden (category_group only) | `entity` is `category` or `category_group`; a category takes its group's `is_income` and a different value is refused, and `is_income: true` on a group is refused when the budget already has an income group; `hidden` on a category is refused because the legacy category tool has none |
+| `update` | `categories_update / category_groups_update` | entity, id; at least one field | name, group_id (category only), is_income, hidden | non-id properties wrapped into legacy `fields`; an empty update is refused; a move to a group with the other `is_income` needs `is_income` too |
 | `delete` | `categories_delete / category_groups_delete` | entity, id | none |  |
 | `set_note` | `notes_update` | id, note | none | id resolves to a category or category group itself, so `entity` must be omitted |
 
@@ -234,18 +238,18 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `create` | `payees_create` | name | notes |  |
-| `update` | `payees_update` | id; at least one field | name, transfer_acct, category | wrapped into legacy `fields`; `category: null` clears the default category and is forwarded as null (`nullAsAbsent` is off); see #651 (inherited behaviour, neither fixed nor worked around) |
+| `update` | `payees_update` | id; at least one field | name, category | wrapped into legacy `fields`; `category: null` clears the default category and is forwarded as null (`nullAsAbsent` is off); only the payee's own rule (default stage, one `payee is` condition, one set-category action) is edited or deleted, never a shared, exclusion, multi-action, pre or post stage rule |
 | `delete` | `payees_delete` | id | none |  |
 | `merge` | `payees_merge` | target_id, merge_ids (1 to 50) | none | legacy `targetId`, `mergeIds`; a target that is also a source is refused by the adapter |
 | `set_note` | `notes_update` | id, note | none |  |
 
-**`manage_tags`** (selector `action`, required)
+**`manage_categories` with `entity: "tag"`** (#705; the former `manage_tags`, now a deprecated alias that supplies the entity)
 
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `create` | `tags_create` | tag | color, description |  |
-| `update` | `tags_update` | id | tag, color, description | flat; with nothing to change the compact refine refuses with the legacy message |
-| `delete` | `tags_delete` | id | none |  |
+| `create` | `tags_create` | entity, tag | color, description |  |
+| `update` | `tags_update` | entity, id | tag, color, description | flat; with nothing to change the compact refine refuses with the legacy message |
+| `delete` | `tags_delete` | entity, id | none |  |
 
 **`manage_rules`** (selector `action`, required)
 
@@ -281,9 +285,25 @@ Per compact tool, the fields per selector value. "Legacy tool" is without the `a
 
 | Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `switch` | `budgets_switch` | budget_name | none | renamed to `budgetName`; this session only, also saved as the caller's preferred budget; an unconfigured or not permitted name is refused alike |
-| `import` | `budgets_import` | none | path, base64, type, filename | exactly one of path and base64; `type` has no default here (the legacy default `actual` applies); DESTRUCTIVE: replaces the local copy of the archive's budget, uploads a NEW server file and loads it, changing the session's active budget |
+| `switch` | `budgets_switch` | budget_name | none | renamed to `budgetName`; takes effect now in this session, other open sessions keep theirs, and it is saved per caller so a new session of the same caller starts on it (holders of the one legacy bearer token are one caller); an unconfigured or not permitted name is refused alike |
+| `import` | `budgets_import` | none | path, base64, type, filename | exactly one of path and base64; `type` has no default here (the legacy default `actual` applies); adds a new local copy and normally uploads a NEW server budget file that no tool removes; replaces nothing, and the session stays on its own configured budget (#687) |
 | `export` | `budgets_export` | none | filename | writes a .zip into the server export directory and overwrites a file of the same name; the contents are not returned |
+
+**`manage_dashboards`** (selector `action`, required; #707, #708)
+
+| Value | Legacy tool (without `actual_`) | Required fields | Optional fields | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `create_page` | `dashboard_pages_create` | name | none | returns `{ result: { id, success } }`; not retried |
+| `rename_page` | `dashboard_pages_rename` | page_id, name | none | an unknown page is refused (upstream would create a ghost page) |
+| `delete_page` | `dashboard_pages_delete` | page_id | none | DESTRUCTIVE; the only remaining page is refused with a conflict |
+| `reset_page` | `dashboard_pages_reset` | page_id | none | DESTRUCTIVE; replaces the widgets with the 12 defaults, no undo |
+| `add_widget` | `dashboard_widgets_add` | page_id, widget_type | meta, x, y, width, height | returns `{ result: { id, success } }` with a generated id (a caller `widget_id` is refused); `x` and `y` come together or not at all (neither: end of page); `x + width` at most 12; `meta` rules per type, at most 20000 bytes and 10 levels; not retried |
+| `update_widget` | `dashboard_widgets_update` | widget_id, meta | none | replaces the whole `meta` (`null` clears it, refused for `markdown-card` and `custom-report`); the rules are those of the widget's stored type; an unknown widget is refused (upstream would create a ghost row) |
+| `remove_widget` | `dashboard_widgets_remove` | widget_id | none | DESTRUCTIVE; an unknown widget is refused (upstream is silent) |
+| `copy_widget` | `dashboard_widgets_copy` | widget_id, page_id | none | copies onto the target page, at the end; an unknown widget or page is refused; not idempotent, not retried; the new id is not returned |
+| `update_layout` | `dashboard_layout_update` | page_id, layout | none | 1 to 100 entries of widget_id, x, y, width, height, all required; every widget must be on the page and none may repeat, otherwise nothing is written; type and meta are untouched |
+
+The keys are `page_id`, `name` and `widget_id`, never a plain `id`, so the one tool names both kinds of id. The whole published entry stays under the per-tool size ceiling with nine actions.
 
 ## Prompt visibility per surface (#660)
 
@@ -310,4 +330,4 @@ Phase A (#671 to #679) ships the surface behind `MCP_TOOL_SURFACE=legacy|compact
 - `MCP_TOOLS` under `compact` (decision R2): compact names only; a legacy name stops startup with an error that names `MCP_TOOL_SURFACE=legacy`. A named compact tool selects every operation behind it. `MCP_READ_ONLY` still wins.
 - Server instructions key on `get_context` and `run_query` when those are published.
 - `actual_session_list` and `actual_session_close` have no compact home, so they are reachable only under `legacy` or `all`.
-- Counts (decision R6): prose says 15 tools over 85 operations; the `**Tool Count:**` markers and the repository description stay 85 because they count operations.
+- Counts (decision R6): prose says 15 tools over the operation total; the `**Tool Count:**` markers and the repository description count operations, not published tools.

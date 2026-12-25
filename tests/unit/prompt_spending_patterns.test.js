@@ -36,7 +36,9 @@ const pad2 = (n) => String(n).padStart(2, '0');
 await check('spending_patterns is registered with its title and two optional arguments', () => {
   assert.ok(def, 'spending_patterns must be in PROMPT_DEFINITIONS');
   assert.strictEqual(def.title, 'Spending patterns');
-  assert.deepStrictEqual(def.arguments.map((a) => [a.name, a.required]), [['months', false], ['end_month', false]]);
+  // #773: positional clients (Claude Code) map tokens by declared order, so this order is a contract:
+  // `/actual:spending_patterns 2026-09` must land in end_month. Do not swap back without a reason.
+  assert.deepStrictEqual(def.arguments.map((a) => [a.name, a.required]), [['end_month', false], ['months', false]]);
 });
 
 await check('the real PROMPT_DEFINITIONS pass every registry validator (assertArgsBounded sees transform and default)', async () => {
@@ -108,10 +110,11 @@ await check('render fills the exact ranges', () => {
     ['2026-02', '1', '2026-02-01', '2026-02-28'],
     ['2026-12', '24', '2025-01-01', '2026-12-31'],
     ['2024-12', '12', '2024-01-01', '2024-12-31'],
+    ['2026-09', '3', '2026-07-01', '2026-09-30'],
   ];
   for (const [end, months, start, last] of cases) {
     const text = render({ end_month: end, months });
-    assert.ok(text.includes(`last ${months} full months, from ${start} to ${last}.`), `${end}/${months}: ${text.split('\n')[0]}`);
+    assert.ok(text.includes(`last ${months} full ${Number(months) === 1 ? 'month' : 'months'}, from ${start} to ${last}.`), `${end}/${months}: ${text.split('\n')[0]}`);
     assert.ok(text.includes(`start_date ${start}, end_date ${last}, group_by month`));
     assert.ok(text.includes(`month ${end} to compare`));
   }
@@ -165,6 +168,120 @@ await check('offer matrix through the real policy: compact, all and compact read
   assert.ok((await offered({ surface: 'all' })).includes('spending_patterns'));
   assert.ok((await offered({ surface: 'compact', readOnly: true })).includes('spending_patterns'));
   assert.ok(!(await offered({ surface: 'legacy' })).includes('spending_patterns'));
+});
+
+// ---------------------------------------------------------------- #772
+const { formatZodError } = await import('../../dist/src/lib/zod-error-format.js');
+const messageOf = (args) => {
+  try { render(args); } catch (err) { return formatZodError(err, def.argsSchema); }
+  throw new Error(`expected a refusal for ${JSON.stringify(args)}`);
+};
+const occurrences = (s, sub) => s.split(sub).length - 1;
+const NOISE = /pattern|at most|\^|\$/;
+await check('empty and blank months and end_month render as omitted; " 3 " renders as 3 (#772)', () => {
+  const base = render({});
+  assert.strictEqual(render({ months: '' }), base);
+  assert.strictEqual(render({ months: '   ', end_month: '' }), base);
+  assert.ok(render({ months: ' 3 ', end_month: '2026-10' }).includes('last 3 full months, from 2026-08-01 to 2026-10-31.'));
+});
+await check('one month reads "1 full month", two read "2 full months" (#772)', () => {
+  assert.ok(render({ months: '1', end_month: '2026-10' }).includes('last 1 full month, from 2026-10-01'));
+  assert.ok(render({ months: '2', end_month: '2026-10' }).includes('last 2 full months, from 2026-09-01'));
+  assert.ok(!/1 full months/.test(render({ months: '1' })));
+});
+await check('a bad months or end_month gives exactly one readable message with no regex and no value (#772)', () => {
+  for (const bad of ['six', '25', '0', '06', '123']) {
+    const m = messageOf({ months: bad });
+    assert.ok(m.includes('months: must be a whole number from 1 to 24'), m);
+    assert.strictEqual(occurrences(m, 'must'), 1, m);
+    assert.ok(!NOISE.test(m) && !m.includes(bad), m);
+  }
+  for (const bad of ['2026-13', 'October', '2026-1', '2026-10-01']) {
+    const m = messageOf({ end_month: bad });
+    assert.ok(m.includes('end_month: must be YYYY-MM'), m);
+    assert.strictEqual(occurrences(m, 'must'), 1, m);
+    assert.ok(!NOISE.test(m) && !m.includes(bad), m);
+  }
+});
+await check('argsSchema.parse itself stays strict about blanks and whitespace (#772)', () => {
+  for (const months of ['', ' 6', '6\n']) assert.throws(() => def.argsSchema.parse({ months }));
+  assert.throws(() => def.argsSchema.parse({ end_month: '' }));
+});
+
+// ---------------------------------------------------------------- #773
+await check('one token in end_month renders 6 months to that month (#773)', () => {
+  assert.ok(render({ end_month: '2026-09' }).includes('last 6 full months, from 2026-04-01 to 2026-09-30.'));
+});
+await check('a swapped positional call is refused naming both fields once and echoing neither value (#773)', () => {
+  const m = messageOf({ end_month: '6', months: '2026-09' });
+  assert.ok(m.includes('months: must be a whole number from 1 to 24'), m);
+  assert.ok(m.includes('end_month: must be YYYY-MM'), m);
+  assert.strictEqual(occurrences(m, 'months: must'), 1, m);
+  assert.strictEqual(occurrences(m, 'end_month: must'), 1, m);
+  assert.ok(!m.includes('2026-09') && !/\b6\b/.test(m), m);
+});
+await check('the argument descriptions state the positional order (#773)', () => {
+  const byName = Object.fromEntries(def.arguments.map((a) => [a.name, a.description]));
+  assert.ok(byName.end_month.includes('Give it first when passing arguments by position.'));
+  assert.ok(byName.months.includes('Positional order: end_month, then months.'));
+});
+
+// #781: a month the budget does not cover. list_budget_months with such a month throws, so the
+// text lists the budget months first and says what to skip.
+await check('spending_patterns lists the budget months first and says what to skip for a month outside them (#781)', () => {
+  const text = render({ months: '1', end_month: '2026-09' });
+  const para = 'Before step 1, call list_budget_months with no month to get the months the budget covers. If 2026-09 is not in that list, the budget has no data for it: do not call list_budget_months with 2026-09, say that the budget does not cover 2026-09, '  + 'and skip step 3. Steps 1 and 2 still run.';
+  assert.ok(text.includes(para), 'the paragraph is missing or changed');
+  assert.ok(text.indexOf(para) < text.indexOf('\n1. '), 'the paragraph comes before step 1');
+  assert.ok(!text.includes('{'), 'no unfilled placeholder');
+  assert.ok(!text.includes('this month'));
+  assert.strictEqual(text.split(para).length - 1, 1, 'the paragraph appears exactly once');
+});
+
+
+// #774: the clock is stubbed from LOCAL components, which is what dates.ts reads, so the results
+// do not depend on the day the test runs or on TZ.
+const RealDate = Date;
+function withClock(y, monthIndex, d, h, fn) {
+  globalThis.Date = class extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(y, monthIndex, d, h, 0, 0); }
+    static now() { return new RealDate(y, monthIndex, d, h).getTime(); }
+  };
+  try { return fn(); } finally { globalThis.Date = RealDate; }
+}
+const countOf = (s, sub) => s.split(sub).length - 1;
+const EMPTY_LINE = 'If a step returns no rows, say so plainly and carry on with what exists. Do not widen the date range on your own.';
+const ZERO_LINE = 'If income is 0, say the savings rate cannot be computed instead of dividing by zero.';
+
+await check('spending_patterns labels a defaulted end month, rolling back in January (#774)', () => {
+  const text = withClock(2026, 10, 23, 12, () => render({}));
+  assert.ok(text.includes('so 2026-10 is the last full month before the current one on the server clock'), text.split('\n')[0]);
+  assert.strictEqual(countOf(text, 'came from the server clock'), 1);
+  assert.ok(withClock(2026, 0, 15, 12, () => render({})).includes('so 2025-12 is the last full month'));
+  assert.ok(!withClock(2026, 10, 23, 12, () => render({ end_month: '2026-10' })).includes('server clock'));
+  assert.ok(!withClock(2026, 10, 23, 12, () => render({ months: '3', end_month: '2026-10' })).includes('server clock'));
+  assert.ok(withClock(2026, 10, 23, 12, () => render({ months: '3' })).includes('server clock'), 'months alone leaves end_month defaulted');
+});
+
+await check('spending_patterns: zero-income line, empty-result line, one-month sentence only for months 1 (#774)', () => {
+  const ONE = 'The period is a single month, so skip the comparison across months and the ranking of the categories that changed the most, and say so.';
+  const one = render({ months: '1', end_month: '2015-01' });
+  assert.strictEqual(countOf(one, ZERO_LINE), 1);
+  assert.strictEqual(countOf(one, EMPTY_LINE), 1);
+  assert.strictEqual(countOf(one, ONE), 1);
+  assert.ok(!one.includes('{'));
+  const six = render({ months: '6', end_month: '2015-01' });
+  assert.ok(!six.includes('single month'));
+  assert.strictEqual(countOf(six, ZERO_LINE), 1);
+  assert.ok(!render({ end_month: '2015-01' }).includes('single month'));
+});
+
+// Review of #881: the grouped summary leaves off-budget accounts out by default, so step 1 tells the
+// model to report what excludedOffBudget names instead of silently dropping it.
+await check('step 1 reports accounts named in excludedOffBudget (#881)', () => {
+  const text = render({});
+  const step1 = text.slice(text.indexOf('\n1. '), text.indexOf('\n2. '));
+  assert.ok(step1.includes('If a result carries excludedOffBudget, off-budget accounts were left out of it: say which ones in the answer.'));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

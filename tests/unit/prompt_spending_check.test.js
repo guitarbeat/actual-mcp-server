@@ -25,7 +25,7 @@ const {
 } = await import('../../dist/src/prompts/registry.js');
 const { PROMPT_DEFINITIONS } = await import('../../dist/src/prompts/index.js');
 const { COMPACT_TOOLS } = await import('../../dist/src/compact/registry.js');
-const { isCalendarDay } = await import('../../dist/src/prompts/dates.js');
+const { isCalendarDay } = await import('../../dist/src/lib/dates.js');
 const manager = (await import('../../dist/src/actualToolsManager.js')).default;
 
 const def = PROMPT_DEFINITIONS.find((d) => d.name === 'spending_check');
@@ -143,6 +143,73 @@ await check('offer matrix through the real policy: compact, all and compact read
   assert.ok((await offered({ surface: 'all' })).includes('spending_check'));
   assert.ok((await offered({ surface: 'compact', readOnly: true })).includes('spending_check'));
   assert.ok(!(await offered({ surface: 'legacy' })).includes('spending_check'));
+});
+
+// ---------------------------------------------------------------- #772
+const { formatZodError } = await import('../../dist/src/lib/zod-error-format.js');
+const messageOf = (args) => {
+  try { render(args); } catch (err) { return formatZodError(err, def.argsSchema); }
+  throw new Error(`expected a refusal for ${JSON.stringify(args)}`);
+};
+const occurrences = (s, sub) => s.split(sub).length - 1;
+const NOISE = /pattern|at most|\^|\$/;
+await check('an empty or blank date is omitted; a bad date is one readable message (#772)', () => {
+  const base = render({});
+  assert.strictEqual(render({ date: '' }), base);
+  assert.strictEqual(render({ date: '   ' }), base);
+  for (const bad of ['2026-13-01', '2026-02-31', 'yesterday', '2026-1-1']) {
+    const m = messageOf({ date: bad });
+    assert.ok(m.includes('date: must be YYYY-MM-DD, a real calendar day'), m);
+    assert.strictEqual(occurrences(m, 'must'), 1, m);
+    assert.ok(!NOISE.test(m) && !m.includes(bad), m);
+  }
+  assert.throws(() => def.argsSchema.parse({ date: '' }));
+});
+
+// #781: a month the budget does not cover. list_budget_months with such a month throws, so the
+// text lists the budget months first and says what to skip.
+await check('spending_check lists the budget months first and says what to skip for a month outside them (#781)', () => {
+  const text = render({ date: '2026-09-15' });
+  const para = 'Before step 1, call list_budget_months with no month to get the months the budget covers. If 2026-09 is not in that list, the budget has no data for it: do not call list_budget_months with 2026-09, say that the budget does not cover 2026-09, '  + 'and skip step 1. In step 3 report only the spending so far, with no pace verdict, and in the reply say that no pace verdict and no amount left to spend can be given without a budget for 2026-09.';
+  assert.ok(text.includes(para), 'the paragraph is missing or changed');
+  assert.ok(text.indexOf(para) < text.indexOf('\n1. '), 'the paragraph comes before step 1');
+  assert.ok(!text.includes('{'), 'no unfilled placeholder');
+  assert.ok(!text.includes('this month'));
+  assert.strictEqual(text.split(para).length - 1, 1, 'the paragraph appears exactly once');
+});
+
+
+await check('the day 1 branch does not ask for over-budget categories when step 1 was skipped (#781)', () => {
+  const text = render({ date: '2026-09-01' });
+  assert.ok(text.includes('report only categories already over budget, unless step 1 was skipped: with no budget for 2026-09 there is nothing to compare against, so report the spending so far only.'));
+});
+
+// #774: the clock is stubbed from LOCAL components, which is what dates.ts reads, so the results
+// do not depend on the day the test runs or on TZ.
+const RealDate = Date;
+function withClock(y, monthIndex, d, h, fn) {
+  globalThis.Date = class extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(y, monthIndex, d, h, 0, 0); }
+    static now() { return new RealDate(y, monthIndex, d, h).getTime(); }
+  };
+  try { return fn(); } finally { globalThis.Date = RealDate; }
+}
+const countOf = (s, sub) => s.split(sub).length - 1;
+const EMPTY_LINE = 'If a step returns no rows, say so plainly and carry on with what exists. Do not widen the date range on your own.';
+const ZERO_LINE = 'If income is 0, say the savings rate cannot be computed instead of dividing by zero.';
+
+await check('spending_check labels a defaulted date and not a supplied one (#774)', () => {
+  const text = withClock(2026, 10, 23, 12, () => render({}));
+  assert.ok(text.includes('as of 2026-11-23'), text.split('\n')[0]);
+  assert.strictEqual(countOf(text, 'came from the server clock'), 1);
+  assert.ok(!text.includes('{'));
+  assert.ok(withClock(2026, 10, 23, 12, () => render({ date: '' })).includes('server clock'));
+  const given = withClock(2026, 10, 23, 12, () => render({ date: '2026-11-23' }));
+  assert.ok(!given.includes('server clock'));
+});
+
+await check('spending_check carries the empty-result line once (#774)', () => {
+  assert.strictEqual(countOf(render({ date: '2026-10-15' }), EMPTY_LINE), 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

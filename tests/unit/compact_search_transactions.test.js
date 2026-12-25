@@ -96,6 +96,41 @@ await check('NEGATIVE: a malformed month is refused', () => refused({ by: 'month
 await check('NEGATIVE: a non-integer amount is refused', () => refused({ by: 'filter', min_amount: 1.5 }, /min_amount/));
 await check('NEGATIVE: a zero limit is refused', () => refused({ by: 'amount', limit: 0 }, /limit/));
 await check('NEGATIVE: a negative offset is refused', () => refused({ by: 'uncategorized', offset: -1 }, /offset/));
+// ---- #756: the named routes need their name ----
+
+await check('#756 NEGATIVE: by category without category_name is refused naming the field', () => refused({ by: 'category', start_date: '2019-03-01' }, /category_name.*required for action: category/));
+await check('#756 NEGATIVE: by category with a null category_name is refused naming the field', () => refused({ by: 'category', category_name: null }, /category_name/));
+await check('#756 NEGATIVE: by payee without payee_name is refused naming the field', () => refused({ by: 'payee', account_id: A }, /payee_name.*required for action: payee/));
+await check('#756 NEGATIVE: by payee with a null payee_name is refused naming the field', () => refused({ by: 'payee', payee_name: null }, /payee_name/));
+await check('#756: by category and by payee with the name forward as before', async () => {
+  await expectCall({ by: 'category', category_name: 'Food' }, 'actual_transactions_search_by_category', { categoryName: 'Food' });
+  await expectCall({ by: 'payee', payee_name: 'Costco', account_id: A }, 'actual_transactions_search_by_payee', { payeeName: 'Costco', accountId: A });
+});
+await check('#756: by amount and by month still take their names as optional', async () => {
+  await expectCall({ by: 'amount', absolute_amount: 5, account_id: A }, 'actual_transactions_search_by_amount', { absoluteAmount: 5, accountId: A });
+  await expectCall({ by: 'month' }, 'actual_transactions_search_by_month', {});
+});
+await check('#756: the published schema still types category_name and payee_name and requires only by', () => {
+  const js = z.toJSONSchema(tool.inputSchema);
+  assert.strictEqual(js.properties.category_name.type, 'string');
+  assert.strictEqual(js.properties.payee_name.type, 'string');
+  assert.deepStrictEqual(js.required, ['by']);
+});
+await check('#756: the off-budget refusal reaches the caller naming search_transactions with by account, not the legacy tool', async () => {
+  const { refuseOffBudgetAccount } = await import('../../dist/src/lib/search-account-guard.js');
+  const throwing = buildCompactTool(spec, { callOperation: async () => refuseOffBudgetAccount([{ id: A, offbudget: true }], A) }, phrases);
+  let e;
+  try { await throwing.call({ by: 'filter', account_id: A }); } catch (x) { e = x; }
+  assert.ok(e && isPreflightRefusal(e), 'a preflight refusal');
+  assert.ok(e.message.includes(A) && e.message.includes('search_transactions with by account'), e.message);
+  assert.ok(!e.message.includes('actual_transactions_get'), e.message);
+});
+await check('#756: the Behavior line says the names are needed and which routes refuse an off-budget account_id', () => {
+  const line = spec.description.split('\n').find((l) => l.startsWith('Behavior:'));
+  assert.ok(line.includes('category and payee need their name'), line);
+  assert.ok(line.includes('filter, category, month refuse an off-budget account_id'), line);
+});
+
 await check('a null field is treated as absent (clients that send null for every optional field)', () =>
   expectCall({ by: 'filter', account_id: null, category_id: null, start_date: '2026-01-01' }, 'actual_transactions_filter', { startDate: '2026-01-01' }));
 await check('NEGATIVE: a null selector is still refused naming by', () => refused({ by: null }, /by/));
@@ -124,9 +159,87 @@ await check('published schema: flat object, by required, no oneOf or anyOf, ever
   assert.ok(/d\{4\}-/.test(js.properties.start_date.pattern), 'dates keep the YYYY-MM-DD pattern');
   assert.strictEqual(js.properties.limit.type, 'integer');
 });
-await check('description: read-only, Returns, every action, siblings, no legacy name', () => {
-  for (const w of ['Read-only', 'Returns', 'summarize_transactions', 'list_entities', 'run_query', 'account:', 'filter:', 'amount:', 'category:', 'month:', 'payee:', 'uncategorized:']) assert.ok(spec.description.includes(w), w);
+await check('#755: the description names hasMore and says count and totalAmount cover the returned rows', () => {
+  assert.ok(spec.description.includes('{ transactions, count, totalAmount, hasMore, matchCount, matchTotalAmount } for amount, category, month, payee'));
+  assert.ok(/hasMore: more exist; count and totalAmount cover returned rows; matchCount and matchTotalAmount cover all matches/.test(spec.description));
+});
+await check('description: Returns, every action, siblings, no legacy name', () => {
+  for (const w of ['Returns', 'summarize_transactions', 'list_entities', 'run_query', 'account:', 'filter:', 'amount:', 'category:', 'month:', 'payee:', 'uncategorized:']) assert.ok(spec.description.includes(w), w);
   assert.ok(!/actual_/.test(spec.description));
+});
+
+// #712: the description is one line per `by` mode, the behaviours on a line of their own, and
+// the readOnlyHint annotation is not restated. Each check is a pure function over a description
+// string, so the negatives below can feed it a mutated description and prove it can fail.
+const ALL_FIELDS = new Set([...spec.actions.values()].flatMap((r) => Object.keys(r.fields.shape)));
+/** Field names on a mode line: whole snake_case words that are a field of some row. `month` is
+ *  both a mode and a field, so the `<mode>: ` prefix is cut off before the words are read. */
+function modeLineProblems(description) {
+  const problems = [];
+  const lines = description.split('\n');
+  for (const [mode, r] of spec.actions) {
+    const mine = lines.filter((l) => l.startsWith(`${mode}: `));
+    if (mine.length !== 1) { problems.push(`${mode}: ${mine.length} lines start with "${mode}: ", expected 1`); continue; }
+    // Only the list before any parenthesis counts: a prose aside such as "(no limit)" names a
+    // field without listing it.
+    const listed = new Set((mine[0].slice(mode.length + 2).split('(')[0].match(/[a-z]+(?:_[a-z]+)*/g) ?? []).filter((w) => ALL_FIELDS.has(w)));
+    const taken = Object.keys(r.fields.shape);
+    for (const f of taken) if (!listed.has(f)) problems.push(`${mode} is missing ${f}`);
+    for (const f of listed) if (!taken.includes(f)) problems.push(`${mode} lists ${f}, which its row does not take`);
+  }
+  return problems;
+}
+const BEHAVIOR_FACTS = ['off-budget', 'no limit', 'default 100', 'default 50', 'error field', 'Category or notes filters match a split by child (parent_id)'];
+function behaviorProblems(description) {
+  const mine = description.split('\n').filter((l) => l.startsWith('Behavior:'));
+  if (mine.length === 0) return ['no line starts with "Behavior:"'];
+  if (mine.length > 1) return [`${mine.length} lines start with "Behavior:", expected 1`];
+  // #755: the Behavior text runs on into a `Limits:` line (a single line passed the 400 character cap).
+  const block = [mine[0], ...description.split('\n').filter((l) => l.startsWith('Limits:'))].join('\n');
+  return BEHAVIOR_FACTS.filter((fact) => !block.includes(fact)).map((fact) => `the Behavior line does not say "${fact}"`);
+}
+function restatementProblems(description) {
+  return /read-only/i.test(description) ? ['search_transactions must not restate Read-only'] : [];
+}
+const mutateLine = (prefix, fn) => spec.description.split('\n').map((l) => (l.startsWith(prefix) ? fn(l) : l)).join('\n');
+
+await check('#712: every mode has one line listing exactly the fields of its row', () => {
+  assert.deepStrictEqual(modeLineProblems(spec.description), []);
+});
+await check('#712 NEGATIVE: a field dropped from the filter line is reported', () => {
+  const mutated = mutateLine('filter: ', (l) => l.replace(' payee_id,', ''));
+  assert.notStrictEqual(mutated, spec.description);
+  assert.deepStrictEqual(modeLineProblems(mutated), ['filter is missing payee_id']);
+});
+await check('#712 NEGATIVE: a field the account row does not take is reported', () => {
+  const mutated = mutateLine('account: ', (l) => l.replace(/\.$/, ', limit.'));
+  assert.notStrictEqual(mutated, spec.description);
+  assert.deepStrictEqual(modeLineProblems(mutated), ['account lists limit, which its row does not take']);
+});
+await check('#712 NEGATIVE: a field named only in a parenthesis does not count as listed', () => {
+  const mutated = mutateLine('category: ', (l) => l.replace(', limit.', ' (no limit).'));
+  assert.notStrictEqual(mutated, spec.description);
+  assert.deepStrictEqual(modeLineProblems(mutated), ['category is missing limit']);
+});
+await check('#712: the behaviours sit on one Behavior line', () => {
+  assert.deepStrictEqual(behaviorProblems(spec.description), []);
+});
+await check('#712 NEGATIVE: a description with no Behavior line is reported', () => {
+  const mutated = spec.description.split('\n').filter((l) => !l.startsWith('Behavior:')).join('\n');
+  assert.deepStrictEqual(behaviorProblems(mutated), ['no line starts with "Behavior:"']);
+});
+await check('#712 NEGATIVE: a Behavior line that loses a fact is reported', () => {
+  const mutated = mutateLine('Limits:', (l) => l.replace('default 50', 'a default'));
+  assert.deepStrictEqual(behaviorProblems(mutated), ['the Behavior line does not say "default 50"']);
+});
+await check('#712: the readOnlyHint annotation is not restated in the description', () => {
+  assert.deepStrictEqual(restatementProblems(spec.description), []);
+  assert.strictEqual(annotationsFor('search_transactions').readOnlyHint, true);
+});
+await check('#712 NEGATIVE: a restated Read-only is reported', () => {
+  const lines = spec.description.split('\n');
+  lines[0] += ' Read-only.';
+  assert.deepStrictEqual(restatementProblems(lines.join('\n')), ['search_transactions must not restate Read-only']);
 });
 await check('annotations: read-only, and no row target is write-capable', () => {
   assert.strictEqual(annotationsFor('search_transactions').readOnlyHint, true);
@@ -155,5 +268,8 @@ await check('4b: a returned top-level error string is rewritten', async () => {
   assert.ok(!/actual_/.test(r.error) && /search_transactions with by amount/.test(r.error), r.error);
 });
 
+await check('#702: the notes field warns that the match is a substring (#trip also finds #tripod)', () => {
+  assert.ok(z.toJSONSchema(tool.inputSchema).properties.notes.description.includes('#tripod'));
+});
 console.log(`\n[compact-search-transactions] Results: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);
