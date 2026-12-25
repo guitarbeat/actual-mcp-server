@@ -14,7 +14,7 @@
 import { z } from 'zod';
 import type { ToolDefinition } from '../../types/tool.d.js';
 import adapter from '../lib/actual-adapter.js';
-import { CommonSchemas, TX_UPDATE_NEEDS_A_FIELD, hasFieldToChange } from '../lib/schemas/common.js';
+import { CommonSchemas, TX_UPDATE_NEEDS_A_FIELD, hasFieldToChange, txExpectedSchema } from '../lib/schemas/common.js';
 
 const FieldsSchema = z.object({
   account: z.string().optional().describe('Account ID'),
@@ -37,6 +37,7 @@ const UpdateItemSchema = z.object({
   fields: FieldsSchema.describe('Fields to update for this transaction'),
   // #874: per item, the same opt-in as actual_transactions_update.
   create_counterpart: z.boolean().optional().describe('true: add the transfer row anyway'),
+  expected: txExpectedSchema,
 });
 
 const InputSchema = z.object({
@@ -71,7 +72,7 @@ Example: { updates: [{ id: "txn-uuid-1", fields: { category: "cat-uuid" } }, { i
     // Single adapter call: all updates share one init/sync/shutdown cycle (fixes issue #79).
     // Calling adapter.updateTransaction() in a loop would trigger N separate budget sessions.
     const { succeeded, failed } = await adapter.updateTransactionBatch(
-      input.updates.map(({ id, fields, create_counterpart }) => ({ id, fields, createCounterpart: create_counterpart }))
+      input.updates.map(({ id, fields, create_counterpart, expected }) => ({ id, fields, createCounterpart: create_counterpart, expected }))
     );
 
     const result: BatchResult = {

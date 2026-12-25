@@ -434,3 +434,9 @@ export const hasFieldToChange = (v: Record<string, unknown>, except = 'id'): boo
  * legacy child schema and the compact import check close on this one list.
  */
 export const TX_IMPORT_CHILD_KEYS = ['amount', 'category', 'notes', 'payee'] as const;
+
+/** Compare-and-set precondition for transaction updates: refuse if stored values changed. */
+export const txExpectedSchema = z.object({
+  category: z.string().nullable().optional().describe('Expected current category ID (null if uncategorized)'),
+  notes: z.string().nullable().optional().describe('Expected current notes string (null or "" if empty)'),
+}).strict().optional().describe('Compare-and-set check: refuse the update if the stored transaction no longer matches these values');
