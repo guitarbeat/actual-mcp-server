@@ -8,7 +8,7 @@
 // When one transaction was changed several times in the window, the undo restores the values it
 // had before the FIRST change in the window.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 export function parseArgs(argv) {
@@ -66,6 +66,11 @@ export function buildUndo(entries, { since = '', until = '', ids = [] } = {}) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (!existsSync(args.dir)) {
+    process.stderr.write(`0 transaction(s) to restore (audit directory ${args.dir} does not exist yet).\n`);
+    process.stdout.write(JSON.stringify({ updates: [] }, null, 2) + '\n');
+    return;
+  }
   const files = readdirSync(args.dir).filter((f) => /^writes-\d{4}-\d{2}\.jsonl$/.test(f)).sort();
   let skipped = 0;
   const all = [];
