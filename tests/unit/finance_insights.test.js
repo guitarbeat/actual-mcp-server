@@ -89,12 +89,20 @@ check(cashflowForecast([row({ date: '2026-12-01', amount: 5000, offbudget: true 
 console.log('\nsubscription audit');
 const netflix = monthly('Netflix', -1699, ['2026-06-05', '2026-07-05', '2026-08-05', '2026-09-05', '2026-10-05', '2026-11-05']);
 const gym = [...monthly('Gym', -4000, ['2026-03-10', '2026-04-10', '2026-05-10', '2026-06-10', '2026-07-10', '2026-08-10']),];
+const ancient = monthly('Ancient', -1500, ['2025-01-10', '2025-02-10', '2025-03-10', '2025-04-10']);
 const raised = [...monthly('Cloud', -500, ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20']), ...monthly('Cloud', -900, ['2026-11-20'])];
 const brandNew = monthly('New App', -1200, ['2026-09-25', '2026-10-25', '2026-11-25']);
-const audit = subscriptionAudit([...netflix, ...gym, ...raised, ...brandNew, row({ payee: 'One Off', amount: -9999, date: '2026-11-11', category: 'Fun' })], today);
+const auditRows = [...netflix, ...gym, ...ancient, ...raised, ...brandNew, row({ payee: 'One Off', amount: -9999, date: '2026-11-11', category: 'Fun' })];
+const audit = subscriptionAudit(auditRows, today);
 const by = Object.fromEntries(audit.subscriptions.map((s) => [s.payee, s]));
 check(by.Netflix && by.Netflix.cadence === 'monthly' && by.Netflix.flags.length === 0, 'a steady monthly charge has no flags', JSON.stringify(by.Netflix));
-check(by.Gym && by.Gym.flags.includes('possibly_stopped'), 'a charge that stopped months ago is flagged', JSON.stringify(by.Gym));
+check(by.Gym && by.Gym.flags.includes('possibly_stopped'), 'a charge that stopped recently is still flagged and shown', JSON.stringify(by.Gym));
+check(!by.Ancient && audit.stoppedHidden === 1, 'a charge stopped >6 months ago is hidden by default and counted', JSON.stringify({ hidden: audit.stoppedHidden, names: Object.keys(by) }));
+const auditAll = subscriptionAudit(auditRows, today, { includeStopped: true });
+check(auditAll.subscriptions.some((s) => s.payee === 'Ancient') && auditAll.stoppedHidden === 0, 'includeStopped: true restores older stopped items');
+const auditTight = subscriptionAudit(auditRows, today, { maxAgeMonths: 3 });
+check(!auditTight.subscriptions.some((s) => s.payee === 'Gym') && auditTight.stoppedHidden === 2, 'maxAgeMonths tightens the stopped cutoff', JSON.stringify({ hidden: auditTight.stoppedHidden }));
+check(audit.needAttention === audit.subscriptions.filter((s) => s.flags.length > 0).length, 'needAttention counts only visible items');
 check(by.Cloud && by.Cloud.flags.includes('price_changed') && by.Cloud.previousAmount === 500 && by.Cloud.lastAmount === 900, 'a price rise is flagged with both amounts', JSON.stringify(by.Cloud));
 check(by['New App'] && by['New App'].flags.includes('new'), 'a recent first charge is flagged new', JSON.stringify(by['New App']));
 check(!by['One Off'], 'a single charge is not a subscription');
@@ -142,7 +150,9 @@ check(e !== null, 'review queue refuses maxGroups 0');
 e = await refused(() => queueTool.call({ extra: 1 }));
 check(e !== null, 'review queue refuses an unknown key');
 e = await refused(() => auditTool.call({ months: 3 }));
-check(e !== null, 'subscription audit takes no parameters');
+check(e !== null, 'subscription audit refuses unknown keys');
+e = await refused(() => auditTool.call({ maxAgeMonths: 0 }));
+check(e !== null, 'subscription audit refuses maxAgeMonths 0');
 
 if (failures > 0) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log('\nall finance_insights checks passed');

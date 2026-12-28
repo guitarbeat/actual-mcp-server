@@ -63,6 +63,11 @@ await check('household_split forwards every field renamed', () =>
   expectCall({ mode: 'household_split', month: '2026-05', shared_categories: ['Rent', 'Food'], partner_category: 'Partner' },
     'actual_analytics_household_split', { month: '2026-05', sharedCategories: ['Rent', 'Food'], partnerCategory: 'Partner' }));
 await check('household_split with nothing sends no arguments', () => expectCall({ mode: 'household_split' }, 'actual_analytics_household_split', {}));
+await check('subscription_audit forwards includeStopped and maxAgeMonths', () =>
+  expectCall({ mode: 'subscription_audit', include_stopped: true, max_age_months: 12 },
+    'actual_analytics_subscription_audit', { includeStopped: true, maxAgeMonths: 12 }));
+await check('subscription_audit with nothing sends no arguments', () =>
+  expectCall({ mode: 'subscription_audit' }, 'actual_analytics_subscription_audit', {}));
 await check('every call makes exactly one legacy call and returns its value unchanged', async () => {
   const r = await run({ mode: 'net_worth' });
   assert.strictEqual(seen.length, 1);
