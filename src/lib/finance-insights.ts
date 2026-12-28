@@ -199,7 +199,14 @@ export interface SubscriptionLine {
 }
 
 /** Recurring charges with flags for new ones, price changes and ones that seem to have stopped. */
-export function subscriptionAudit(rows: AnalyticsRow[], today: string) {
+export interface SubscriptionAuditOptions {
+  /** Include possibly_stopped subscriptions older than maxAgeMonths (default false). */
+  includeStopped?: boolean;
+  /** Hide possibly_stopped subscriptions last charged more than this many months ago (default 6). */
+  maxAgeMonths?: number;
+}
+
+export function subscriptionAudit(rows: AnalyticsRow[], today: string, opts: SubscriptionAuditOptions = {}) {
   const charges = detectRecurring(rows, today, 3, 'out').filter((c) => c.cadence !== 'irregular');
   const lines: SubscriptionLine[] = charges.map((c) => {
     const history = rows.filter((r) => isSpending(r) && r.amount < 0 && r.payee === c.payee).sort((a, b) => a.date.localeCompare(b.date));
@@ -228,13 +235,20 @@ export function subscriptionAudit(rows: AnalyticsRow[], today: string) {
       ...(previousAmount !== undefined ? { previousAmount } : {}),
     };
   }).sort((a, b) => b.flags.length - a.flags.length || b.monthlyCost - a.monthlyCost);
-  const active = lines.filter((l) => !l.flags.includes('possibly_stopped'));
+  const includeStopped = opts.includeStopped === true;
+  const maxAgeDays = Math.round((opts.maxAgeMonths ?? 6) * 30.44);
+  const visible = includeStopped
+    ? lines
+    : lines.filter((l) => !l.flags.includes('possibly_stopped') || daysBetween(l.lastCharged, today) <= maxAgeDays);
+  const stoppedHidden = lines.length - visible.length;
+  const active = visible.filter((l) => !l.flags.includes('possibly_stopped'));
   return {
     amountsIn: 'cents',
     today,
-    subscriptions: lines,
+    subscriptions: visible,
     activeMonthlyTotal: sum(active.map((l) => l.monthlyCost)),
-    needAttention: lines.filter((l) => l.flags.length > 0).length,
+    needAttention: visible.filter((l) => l.flags.length > 0).length,
+    stoppedHidden,
     note: 'Detected from history: a charge repeating at a steady interval with a similar amount, or tagged #subscription.',
   };
 }

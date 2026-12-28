@@ -54,7 +54,8 @@ ENV MCP_BRIDGE_DATA_DIR=/app/data
 
 # PUID/PGID privilege-drop entrypoint (#227).
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 # Files that change with every release go last.
 COPY --from=build /app/package.json ./

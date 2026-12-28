@@ -29,6 +29,8 @@ const against = z.enum(['previous_month', 'average_3']).describe('Baseline: prev
 const limit = z.number().int().min(1).max(100).describe('Most categories to list (default 20).').optional();
 const asOf = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'Use YYYY-MM-DD').describe('Statement closing date, YYYY-MM-DD.').optional();
 const statementBalance = z.number().int().describe('Statement closing balance in integer cents (a card balance owed is negative).').optional();
+const includeStopped = z.boolean().describe('Include possibly_stopped items older than max_age_months (default false).').optional();
+const maxAgeMonths = z.number().int().min(1).max(24).describe('Hide possibly_stopped items older than this many months (default 6).').optional();
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -67,7 +69,7 @@ export const analyzeHousehold: CompactToolSpec = {
     'review_queue: optional max_groups, max_ids_per_group. Transactions tagged #review grouped by payee with counts, amounts, suggestion text and ids.\n' +
     'compare_periods: optional month, against, limit. Spending by category against the month before or the average of three.\n' +
     'cashflow_forecast: optional history_months. Budget balance today and projected at month end from recurring income and charges.\n' +
-    'subscription_audit: no parameters. Recurring charges flagged new, price_changed or possibly_stopped.\n' +
+    'subscription_audit: optional include_stopped, max_age_months. Recurring charges flagged new, price_changed or possibly_stopped (long-stopped items hidden by default).\n' +
     'reconcile: requires account_id, as_of, statement_balance. Actual balance against a statement, with hints when they differ.\n' +
     'Returns { amountsIn: "cents", ... } with the figures of the chosen mode.',
   selector: 'mode',
@@ -78,7 +80,7 @@ export const analyzeHousehold: CompactToolSpec = {
     ['review_queue', row('actual_analytics_review_queue', { max_groups: maxGroups, max_ids_per_group: maxIdsPerGroup }, 'review_queue')],
     ['compare_periods', row('actual_analytics_compare_periods', { month, against, limit }, 'compare_periods')],
     ['cashflow_forecast', row('actual_analytics_cashflow_forecast', { history_months: historyMonths }, 'cashflow_forecast')],
-    ['subscription_audit', row('actual_analytics_subscription_audit', {}, 'subscription_audit')],
+    ['subscription_audit', row('actual_analytics_subscription_audit', { include_stopped: includeStopped, max_age_months: maxAgeMonths }, 'subscription_audit')],
     ['reconcile', row('actual_analytics_reconcile', { account_id: accountId, as_of: asOf, statement_balance: statementBalance }, 'reconcile', ['account_id', 'as_of', 'statement_balance'], true)],
   ]),
 };
