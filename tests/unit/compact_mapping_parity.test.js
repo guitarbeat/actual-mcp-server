@@ -173,21 +173,22 @@ await check('NEGATIVE: a stale pending entry for a tool that no longer exists is
 // section 1). A sixteenth tool would turn it back into a catalogue the model must page through,
 // which is what the surface exists to avoid. A pure function so the negative run below can feed
 // it a list of 16 and watch it object.
-const COMPACT_CEILING = 15;
+// fork analytics: raised from 15 to 16 for compact analyze_household (8 read-only analytics modes).
+const COMPACT_CEILING = 16;
 function compactCountProblems(tools) {
   return tools.length > COMPACT_CEILING
     ? [`COMPACT_TOOLS has ${tools.length} tools; the ceiling is ${COMPACT_CEILING} (docs/explanation/compact-tool-surface.md, section 1)`]
     : [];
 }
 
-await check('the shipped COMPACT_TOOLS stays within the 15-tool ceiling', () => {
+await check('the shipped COMPACT_TOOLS stays within the 16-tool ceiling', () => {
   assert.deepStrictEqual(compactCountProblems(COMPACT_TOOLS), []);
 });
 
-await check('NEGATIVE: a 16-entry compact list is reported exactly once', () => {
-  const sixteen = Array.from({ length: 16 }, (_, i) => ({ name: `tool_${i}` }));
-  assert.deepStrictEqual(compactCountProblems(sixteen), [
-    'COMPACT_TOOLS has 16 tools; the ceiling is 15 (docs/explanation/compact-tool-surface.md, section 1)',
+await check('NEGATIVE: a 17-entry compact list is reported exactly once', () => {
+  const seventeen = Array.from({ length: 17 }, (_, i) => ({ name: `tool_${i}` }));
+  assert.deepStrictEqual(compactCountProblems(seventeen), [
+    'COMPACT_TOOLS has 17 tools; the ceiling is 16 (docs/explanation/compact-tool-surface.md, section 1)',
   ]);
 });
 

@@ -152,7 +152,8 @@ for (const k of ['MCP_TOOLSETS', 'MCP_TOOLS', 'MCP_READ_ONLY', 'MCP_TOOL_SURFACE
 // #708: +7,279 bytes (five widget and layout tools), see TOTAL_CEILING: the default legacy list is 141,250 bytes, the ceiling that plus 8.
 // #907 review: +53 bytes, the legacy accountIds text says omitting it covers every on-budget account (default list 142,136, ceiling that plus 8).
 // fork CAS: +798 bytes, optional expected ({ category?, notes? }) on actual_transactions_update and _update_batch (default list 142,934, ceiling that plus 8).
-const TOTAL_CEILING = 142942;
+// fork analytics: 8 read-only actual_analytics_* tools (default list 152,810, ceiling that plus 8).
+const TOTAL_CEILING = 152818;
 const PER_TOOL_CEILING = 4090;
 // #840: the legacy ceiling WITH the experimental feature budget_automations enabled. The default
 // list is unchanged (TOTAL_CEILING above is not raised); enabling the feature adds one tool,
@@ -193,7 +194,8 @@ const PER_TOOL_CEILING = 4090;
 // #907: +106 bytes, see TOTAL_CEILING (feature-on list 150,796); the ceiling is that plus 8.
 // #907 review: +53 bytes, see TOTAL_CEILING (feature-on list 150,849); the ceiling is that plus 8.
 // fork CAS: +798 bytes, see TOTAL_CEILING (feature-on list 151,647); the ceiling is that plus 8.
-const EXPERIMENTAL_TOTAL_CEILING = 151655;
+// fork analytics: 8 read-only actual_analytics_* tools (feature-on list 161,523); the ceiling is that plus 8.
+const EXPERIMENTAL_TOTAL_CEILING = 161531;
 // The ceiling for the compact tools COMBINED (what the `compact` surface lists; the design
 // record plans 15). The per-tool ceiling above applies to each compact entry unchanged. The
 // `all` surface lists both, so its budget is the sum of the two ceilings, never a third number.
@@ -232,7 +234,8 @@ const EXPERIMENTAL_TOTAL_CEILING = 151655;
 // the compact total is 47,010 bytes with the feature on. Its page text is about a third of the per-tool
 // ceiling so #708 can add the widget actions.
 // #708 (the widget and layout actions of manage_dashboards) raised the fifteen-tool total from 47,010 to 48,749 bytes (1,739 more); the ceiling is that plus 8. The per-tool ceiling is unchanged and the entry stays under it.
-const COMPACT_TOTAL_CEILING = 48757;
+// fork analytics: analyze_household (8 read-only modes) raised compact total to 52,432 bytes; ceiling that plus 8.
+const COMPACT_TOTAL_CEILING = 52440;
 
 const sizeOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
